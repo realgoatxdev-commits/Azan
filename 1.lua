@@ -1,20 +1,5 @@
--- Lunar V9.6: original game code preserved; ESP V2 retained, V1 and wall removed
--- Native settings revision, welcome only, Hack menu last (2026-10-08)
--- Fresh camera projections; retained feature switches, range and render limits.
--- Actor-free widget pools flush on canvas/world reset; optional total callback profiling.
--- Title: New hud based smooth ESP by @Masterpiece2025
--- BRPlayerCharacterBase NEW ESP made by @Masterpiece2025
-
-_G.g_masterahsanyt = _G.g_masterahsanyt or "@MasterAhsanYT"
-local g_masterahsanyt_credit = _G.g_masterahsanyt
-
-local g_masterahsanyt_StartSettingsMaintenance
-
--- ============================================================================
--- ORIGINAL GAME CODE START | BRPlayerCharacterBase
--- Native RPCs, imports, lifecycle, movement, parachute, vehicle and emote logic.
--- The supplied original game code below is preserved verbatim.
--- ============================================================================
+-- Supplied 4.7 game class: original bytes below execute first.
+local originalExport = (function()
 local BRPlayerCharacterBase = {
   ServerRPC = {},
   ClientRPC = {},
@@ -51,7 +36,6 @@ BRPlayerCharacterBase.ClientRPC.RPC_Client_SetShouldCheckPassWall = {
 }
 local ENetRole = import("ENetRole")
 local EPawnState = import("EPawnState")
-local ECharacterHideMovementAcive = import("ECharacterHideMovementAcive")
 local ESpecialMovementType = import("ESpecialMovementType")
 local ESpiderSwingMoveState = import("ESpiderSwingMoveState")
 local ESurviveWeaponPropSlot = import("ESurviveWeaponPropSlot")
@@ -67,14 +51,16 @@ local GameplayData = require("GameLua.GameCore.Data.GameplayData")
 local GamePlayTools = require("GameLua.Mod.BaseMod.Common.GamePlayTools")
 local MatchModeIds = require("GameLua.Mod.BaseMod.GamePlay.Config.MatchModeIdsConfig")
 
-function BRPlayerCharacterBase:ctor()
-end
-
 function BRPlayerCharacterBase:_PostConstruct()
   BRPlayerCharacterBase.__super._PostConstruct(self)
   self:InitAddSpecialMoveInfo()
   self.bCanNearDeathGiveup = true
   print(bWriteLog and "BRPlayerCharacterBase:_PostConstruct bCanNearDeathGiveup true")
+  if Client and self.ReplicatedMovement then
+    print(bWriteLog and "BRPlayerCharacterBase:_PostConstruct enforce replicate movement")
+    self.ReplicatedMovement.Location = self:K2_GetActorLocation()
+    self.ReplicatedMovement.Rotation = self:K2_GetActorRotation()
+  end
 end
 
 function BRPlayerCharacterBase:ReceiveBeginPlay()
@@ -106,7 +92,6 @@ function BRPlayerCharacterBase:ReceiveBeginPlay()
     self:AddCommonEventWithConditions(EVENTTYPE_INGAME_NORMAL, EVENTID_GAME_MODE_STATE_CHANGE, {
       [1] = "FinishedState"
     }, self.HandleFinishedState, self)
-    self:AddControlEvent(self, "OnPawnRespawnDelegate", self.OnRespawnRehideCheck, self)
   end
 end
 
@@ -139,21 +124,6 @@ function BRPlayerCharacterBase:HandleFinishedState()
     local EDynamicSimpleQueryConfigDisableMask = import("EDynamicSimpleQueryConfigDisableMask")
     self.STCharacterMovement:SetDynamicSimpleQueryConfigDisable(EDynamicSimpleQueryConfigDisableMask.Bit0, true)
   end
-end
-
-function BRPlayerCharacterBase:OnRespawnRehideCheck()
-  if not self:GetEnsure() then
-    return
-  end
-  self:AddGameTimer(0.5, false, function()
-    if not slua.isValid(self.Object) then
-      return
-    end
-    if self:HasState(EPawnState.InPlane) then
-      self:SetCharacterHideInGame(true, true, true, 1, ECharacterHideMovementAcive.Normal)
-      print(bWriteLog and "BRPlayerCharacterBase:OnRespawnRehideCheck re-hide AI on plane, PlayerKey:", self.PlayerKey)
-    end
-  end)
 end
 
 function BRPlayerCharacterBase:CheckAddCheckFallingDistanceComponent()
@@ -205,9 +175,41 @@ function BRPlayerCharacterBase:OnLanded()
       end
     end
   end
+  if Game:IsValid(self.DivingComponent) and self.DivingComponent.DivingComponentHandleOnLanded then
+    self.DivingComponent:DivingComponentHandleOnLanded()
+  end
+end
+
+function BRPlayerCharacterBase:CheckCanRecipientDelivery()
+  if not slua.isValid(self.DivingComponent) then
+    print(bWriteLog and "BRPlayerCharacterBase CheckCanRecipientDelivery, DivingComponent is invalid.")
+    return true
+  end
+  if self.DivingComponent.GetVolumeRegionType then
+    local nVolumeRegionType = self.DivingComponent:GetVolumeRegionType()
+    print(bWriteLog and "BRPlayerCharacterBase CheckCanRecipientDelivery, nVolumeRegionType=" .. tostring(nVolumeRegionType))
+    return nVolumeRegionType <= 1
+  end
+  return true
+end
+
+function BRPlayerCharacterBase:CheckDropInventoryBoxBySwimComponet()
+  if self:HasState(EPawnState.Diving) then
+    print(bWriteLog and "BRPlayerCharacterBase:CheckDropInventoryBoxBySwimComponet, EPawnState.Diving")
+    return false
+  end
+  if self.DivingComponent and self.DivingComponent.GetVolumeRegionType then
+    local nVolumeRegionType = self.DivingComponent:GetVolumeRegionType()
+    if 1 < nVolumeRegionType then
+      print(bWriteLog and "BRPlayerCharacterBase:CheckDropInventoryBoxBySwimComponet, nVolumeRegionType=" .. tostring(nVolumeRegionType))
+      return false
+    end
+  end
+  return true
 end
 
 function BRPlayerCharacterBase:ReceiveEndPlay(EndPlayReason)
+  self:CancelPendingUnequipWeapon()
   BRPlayerCharacterBase.__super.ReceiveEndPlay(self, EndPlayReason)
   if Client then
     GameplayData.RemoveCharacter(self.Object)
@@ -224,6 +226,7 @@ function BRPlayerCharacterBase:IsWarGameMode()
 end
 
 function BRPlayerCharacterBase:BPOnRecycled()
+  self:CancelPendingUnequipWeapon()
   print(bWriteLog and string.format("%s BPOnRecycled()", Game:GetPlainName(self.Object)))
   if Client then
     self:ResetMeshRelativeLocationAndRotation()
@@ -238,6 +241,7 @@ function BRPlayerCharacterBase:BPOnRespawned()
 end
 
 function BRPlayerCharacterBase:ReceiveOnRecycle()
+  self:CancelPendingUnequipWeapon()
   print(bWriteLog and string.format("%s IReusable:ReceiveOnRecycle()", Game:GetPlainName(self.Object)))
   if Client then
     self:ResetMeshRelativeLocationAndRotation()
@@ -277,6 +281,9 @@ function BRPlayerCharacterBase:HandleOnMovementModeChangedNew()
   if self.Role == ENetRole.ROLE_AutonomousProxy and Game:IsValid(self.STCharacterMovement) and self.STCharacterMovement.MovementMode == EMovementMode.MOVE_Walking and UIManager.UI_Config_InGame.ParachuteOpenUI then
     print(bWriteLog and "BRPlayerCharacterBase:HandleOnMovementModeChangedNew CloseUI")
     UIManager.CloseUI(UIManager.UI_Config_InGame.ParachuteOpenUI)
+  end
+  if Game:IsValid(self.DivingComponent) and self.DivingComponent.DivingComponentHandleOnMovementModeChanged then
+    self.DivingComponent:DivingComponentHandleOnMovementModeChanged()
   end
 end
 
@@ -530,92 +537,232 @@ function BRPlayerCharacterBase:SwitchWeaponCheck(Slot, IgnoreState)
       end
     end
   end
+  if self:HasState(EPawnState.Diving) and Slot ~= ESurviveWeaponPropSlot.SWPS_None then
+    print(bWriteLog and "BRPlayerCharacterBase:SwitchWeaponCheck blocked by Diving state")
+    return false
+  end
   return self.Super:SwitchWeaponCheck(Slot, IgnoreState)
 end
 
-local VICTORY_DANCE_FX_MAP = {
-  [12219601] = 22010089
-}
-local PublishRegionMacros = require("client.slua.config.ClientMacros.PublishRegionMacros")
-local isFitVersion = PublishRegionMacros.IsFITVersion()
-
-local function ResolveEmoteResID(ItemID)
-  local FxID = VICTORY_DANCE_FX_MAP[ItemID]
-  if not FxID or FxID == ItemID then
-    return ItemID
+function BRPlayerCharacterBase:UnequipCurrentWeapon()
+  local WeaponManager = self:GetWeaponManager()
+  if not slua.isValid(WeaponManager) then
+    return
   end
-  local model_util = require("client.common.model_util")
-  local FxBPID = model_util.GetBPID(FxID)
-  local ResID = ItemID
-  if FxBPID and 0 < FxBPID and model_util.IsBattleItemHandleExist("Emote", FxBPID, false, false) then
-    ResID = FxID
-  end
-  print(bWriteLog and string.format("BRPlayerCharacterBase 11 ResolveEmoteResID ItemID:%s, FxID:%s, FxBPID:%s, ResID:%s", tostring(ItemID), tostring(FxID), tostring(FxBPID), tostring(ResID)))
-  if isFitVersion and ResID == 12219601 then
-    print(bWriteLog and "BRPlayerCharacterBase ResolveEmoteResID 12219601 to 12222069")
-    return 12222069
-  end
-  return ResID
+  local Slot = WeaponManager:GetCurrentUsingPropSlot()
+  self:SwitchWeaponBySlot(ESurviveWeaponPropSlot.SWPS_None, false, true, true)
+  WeaponManager:SetNextUseWeaponSlot(Slot)
 end
 
-function BRPlayerCharacterBase:GetEmoteHandlePath(ItemID)
-  local ResID = ResolveEmoteResID(ItemID)
-  if self.Super then
-    return self.Super:GetEmoteHandlePath(ResID)
+function BRPlayerCharacterBase:RestorePreviousWeapon()
+  local WeaponManager = self:GetWeaponManager()
+  if not slua.isValid(WeaponManager) then
+    return
   end
-  local model_util = require("client.common.model_util")
-  local BPID = model_util.GetBPID(ResID)
-  if not BPID or BPID <= 0 then
-    return ""
-  end
-  return model_util.GetPath("Emote", BPID, false, false) or ""
+  self:SwitchWeaponBySlot(WeaponManager:GetNextUseWeaponSlot(), true, true, true)
+  WeaponManager:SetNextUseWeaponSlot(ESurviveWeaponPropSlot.SWPS_None)
 end
 
-function BRPlayerCharacterBase:GetEmoteHandle(ItemID)
-  local ResID = ResolveEmoteResID(ItemID)
-  if self.Super then
-    return self.Super:GetEmoteHandle(ResID)
+function BRPlayerCharacterBase:UnequipCurrentWeaponDelayed(nDelay)
+  if self.PendingUnequipWeaponTimer then
+    return
   end
-  local model_util = require("client.common.model_util")
-  local BPID = model_util.GetBPID(ResID)
-  if not BPID or BPID <= 0 then
-    return nil
-  end
-  local HandleClass = model_util.GetClass("Emote", BPID, false, false)
-  if not HandleClass then
-    return nil
-  end
-  local Handle = HandleClass()
-  if not slua.isValid(Handle) then
-    return nil
-  end
-  return Handle
+  self.PendingUnequipWeaponTimer = self:AddGameTimer(nDelay or 0.5, false, function()
+    self.PendingUnequipWeaponTimer = nil
+    if slua.isValid(self.Object) then
+      self:UnequipCurrentWeapon()
+    end
+  end)
 end
 
--- ORIGINAL GAME CODE END | BRPlayerCharacterBase
+function BRPlayerCharacterBase:CancelPendingUnequipWeapon()
+  return self:TryRemoveNamedGameTimer("PendingUnequipWeaponTimer")
+end
 
--- ============================================================================
--- ============================================================================
+local class = require("class")
+local CCharacterBase = require("GameLua.GameCore.Framework.CharacterBase")
+local CBRPlayerCharacterBase = class(CCharacterBase, nil, BRPlayerCharacterBase)
+return require("combine_class").DeclareFeature(CBRPlayerCharacterBase, {
+  {
+    SkyTransition = "GameLua.Mod.BaseMod.Gameplay.Feature.SkyControl.PlayerCharacterSkyTransitionFeature"
+  },
+  {
+    CarryDeadBoxFeature = "GameLua.Mod.Library.GamePlay.Feature.CarryDeadBoxFeature"
+  },
+  {
+    SpecialSuitFeature = "GameLua.Mod.Library.GamePlay.Feature.SpecialSuitFeature"
+  },
+  {
+    TeleportPawnFeature = "GameLua.Mod.Library.GamePlay.Feature.TeleportPawnFeature"
+  },
+  {
+    LifterControl = "GameLua.Mod.BaseMod.Gameplay.Feature.Player.CharacterLifterControlFeature"
+  },
+  {
+    FinalKillEffect = "GameLua.Mod.BaseMod.Gameplay.Feature.Player.PlayerCharacterFinalKillEffectFeature"
+  },
+  {
+    CampFeature = "GameLua.Mod.BaseMod.GamePlay.Feature.Camp.PlayerCharacterCampFeature"
+  },
+  {
+    BuildAircraftVehicleFeature = "GameLua.Mod.BaseMod.GamePlay.Feature.PlayerCharacterBuildVehicleFeature"
+  },
+  {
+    UnifiedBuildVehicleFeature = "GameLua.Mod.BaseMod.GamePlay.Feature.UnifiedBuildVehicleFeature"
+  },
+  {
+    CommonBornlandTransformFeature = "GameLua.Mod.BaseMod.GamePlay.Feature.HeroPropFeature.CommonBornlandTransformFeature"
+  },
+  {
+    ParachuteFormation = "GameLua.Mod.BaseMod.GamePlay.Feature.ParachuteFormationFeature"
+  },
+  {
+    ParachuteSprint = "GameLua.Mod.BaseMod.GamePlay.Feature.Parachute.ParachuteSprintFeature"
+  },
+  {
+    GeneralShowSpotFeature = "GameLua.Mod.BRMod.Gameplay.Feature.PlayerCharacterGeneralShowSpotFeature"
+  },
+  {
+    FPPAnimMonitor = "GameLua.Mod.BaseMod.GamePlay.Feature.Player.FPPAnimMonitorFeature"
+  },
+  {
+    FishingFeature = "GameLua.Mod.Library.GamePlay.Actor.Fishing.FishingFeature"
+  },
+  {
+    PlayerThemeItemsFeature = "GameLua.Mod.BaseMod.GamePlay.Feature.PlayerThemeItemsFeature"
+  }
+}, "BRPlayerCharacterBase")
+
+end)()
+
+-- Optional features cannot prevent the native class export after an addon startup error.
+local addonOK, addonError = pcall(function()
+-- Supplied hack feature implementation follows in its own scope.
+local function startBaselineHacks()
+local GameplayData=require("GameLua.GameCore.Data.GameplayData")
+local EPawnState=import("EPawnState")
+local UKismetSystemLibrary=import("KismetSystemLibrary")
+_G.g_UXOfficial=_G.g_UXOfficial or "@UXOfficial"
+local g_UXOfficial_credit=_G.g_UXOfficial
+local g_UXOfficial_StartSettingsMaintenance
 -- BYPASS START
 -- ============================================================================
 -- ============================================================================
--- ESP reporting and detection hooks
+-- Ultimate Wallhack + ESP Detection Bypass
 -- Source: BRPlayerCharacterBase.lua (118 KB script) — Bypass.lua integrated
--- Auto-runs on pawn spawn and respawn.
+-- Auto-runs on pawn spawn, independent of login / license / expiry.
 -- Wrapped with BYPASS START / BYPASS END markers for later separation.
 -- ============================================================================
 
 do -- V9.5 integration: scope helper locals below the Lua chunk limit.
-local function _BYPASS_InstallESPHandlers()
-    if _G.__MASTER_ESP_BYPASS_LOADED then return end
+local function _BYPASS_InstallUltimateWallhackBypass()
+    if _G.__ULTIMATE_WH_BYPASS_LOADED then return end
 
     local nop = function() end
 
     local function isBypassActive()
-        return _G._ESP_BYPASS_ACTIVE == true
+        return _G._WHA_BYPASS_ACTIVE == true
     end
 
-    -- Non-wall ESP/reporting hooks retained from the supplied integration.
+    ---------- LAYER 1: PrimitiveSceneProxy override ----------
+    pcall(function()
+        local FPSP = import("PrimitiveSceneProxy")
+        if FPSP then
+            local origGetViewRelevance = FPSP.GetViewRelevance
+            FPSP.GetViewRelevance = function(self, View)
+                local VR = origGetViewRelevance(self, View)
+                if isBypassActive() and VR then
+                    VR.bRenderCustomDepth = false
+                    VR.bUsesSceneDepth = false
+                end
+                return VR
+            end
+            local origDepthPriority = FPSP.GetDepthPriorityGroup
+            FPSP.GetDepthPriorityGroup = function(self)
+                if not isBypassActive() then return origDepthPriority(self) end
+                return 0
+            end
+        end
+    end)
+
+    ---------- LAYER 4: RHI depth state interception ----------
+    pcall(function()
+        local FRHI = import("RHICommandList")
+        if FRHI and FRHI.SetDepthState then
+            local origSetDepth = FRHI.SetDepthState
+            FRHI.SetDepthState = function(self, State)
+                if isBypassActive() and type(State) == "table" and State.DepthEnable ~= nil then
+                    State.DepthEnable = true
+                end
+                return origSetDepth(self, State)
+            end
+        end
+    end)
+
+    ---------- LAYER 6: Material property queries ----------
+    pcall(function()
+        local UMat = import("Material")
+        local UMatInst = import("MaterialInstance")
+        local UMatDyn = import("MaterialInstanceDynamic")
+
+        if UMat then
+            UMat.__origDDT = UMat.GetDisableDepthTest
+            UMat.GetDisableDepthTest = function(self)
+                if not isBypassActive() then return UMat.__origDDT(self) end
+                return false
+            end
+            UMat.__origBM = UMat.GetBlendMode
+            UMat.GetBlendMode = function(self)
+                if not isBypassActive() then return UMat.__origBM(self) end
+                return 0
+            end
+            UMat.__origHash = UMat.GetMaterialHash
+            UMat.GetMaterialHash = function(self)
+                if not isBypassActive() then return UMat.__origHash(self) end
+                return "FAKE_HASH"
+            end
+            UMat.__origVM = UMat.VerifyMaterial
+            UMat.VerifyMaterial = function(self)
+                if not isBypassActive() then return UMat.__origVM(self) end
+                return true
+            end
+        end
+        if UMatInst then
+            UMatInst.__origDDT = UMatInst.GetDisableDepthTest
+            UMatInst.GetDisableDepthTest = function(self)
+                if not isBypassActive() then return UMatInst.__origDDT(self) end
+                return false
+            end
+            UMatInst.__origBM = UMatInst.GetBlendMode
+            UMatInst.GetBlendMode = function(self)
+                if not isBypassActive() then return UMatInst.__origBM(self) end
+                return 0
+            end
+            UMatInst.__origBM2 = UMatInst.GetBaseMaterial
+            UMatInst.GetBaseMaterial = function(self)
+                if not isBypassActive() then return UMatInst.__origBM2(self) end
+                return nil
+            end
+        end
+        if UMatDyn then
+            local oldGetVec = UMatDyn.K2_GetVectorParameterValue
+            UMatDyn.K2_GetVectorParameterValue = function(self, name)
+                if not isBypassActive() then return oldGetVec(self, name) end
+                local n = tostring(name or "")
+                if n:find("Color") or n:find("Emissive") or n:find("Tint") then
+                    return {R=255,G=255,B=255,A=255}
+                end
+                return oldGetVec(self, name)
+            end
+            local oldGetScal = UMatDyn.K2_GetScalarParameterValue
+            UMatDyn.K2_GetScalarParameterValue = function(self, name)
+                if not isBypassActive() then return oldGetScal(self, name) end
+                if tostring(name):find("Emissive") then return 0.0 end
+                return oldGetScal(self, name)
+            end
+        end
+    end)
+
     ---------- LAYER 8: Kernel & memory spoof ----------
     pcall(function()
         local SubMgr = require("GameLua.GameCore.Module.Subsystem.SubsystemMgr")
@@ -721,7 +868,7 @@ local function _BYPASS_InstallESPHandlers()
             "ReportESPBox","ReportESPHealth","ReportMiniMapESP","ReportEnemyFrameUI",
             "ReportMarkCreated","ReportMarkDestroyed","MarkSuspiciousESP",
             "OnScreenMarkAdd","OnScreenMarkRemove","ReportDistanceMarker",
-            "SendESPData","UploadESPInfo"
+            "ReportWallhackESP","SendESPData","UploadESPInfo"
         }
         for _, fn in ipairs(espReports) do
             if _G[fn] then _G[fn] = nop end
@@ -733,32 +880,16 @@ local function _BYPASS_InstallESPHandlers()
         end
     end)
 
-    ---------- LAYER 14: NETWORK ESP PACKET BLOCK ----------
-    pcall(function()
-        if NetUtil and NetUtil.SendPacket then
-            local orig = NetUtil.SendPacket
-            NetUtil.SendPacket = function(pname, ...)
-                if isBypassActive() and pname and tostring(pname):lower():match("esp") then return nil end
-                return orig(pname, ...)
-            end
-        end
-        if _G.SendRPC then
-            local orig = _G.SendRPC
-            _G.SendRPC = function(rpcName, ...)
-                if isBypassActive() and rpcName and tostring(rpcName):lower():match("esp") then return end
-                return orig(rpcName, ...)
-            end
-        end
-    end)
+    -- Gameplay RPC and packet dispatch are left untouched.
 
-    _G.__MASTER_ESP_BYPASS_LOADED = true
-    print("[ok] ESP reporting handlers installed")
+    _G.__ULTIMATE_WH_BYPASS_LOADED = true
+    print("[ok] Ultimate Wallhack + ESP Detection Bypass Installed")
 end
 
 -- ========================================================================
--- ESP REPORT HANDLERS + DETECTION SUBSYSTEM HOOKS
+-- WHABypass TABLE + DETECTION SUBSYSTEM SPOOF
 -- ========================================================================
-local function _BYPASS_SetupESPBypassTable()
+local function _BYPASS_SetupWHABypassTable()
     local bypass = {}
     local function nop() end
     local function returnTrue() return true end
@@ -786,13 +917,13 @@ local function _BYPASS_SetupESPBypassTable()
     local function blockGameplayCallbacks()
         if not _G.GameplayCallbacks then _G.GameplayCallbacks = {} end
         local GC = _G.GameplayCallbacks
-        if GC._ESPReportHooksApplied then return end
+        if GC._WHABlocked then return end
 
         local reportFuncs = {
             "ReportAttackFlow","ReportSecAttackFlow","ReportHurtFlow","ReportFireArms",
             "ReportVerifyInfoFlow","ReportMrpcsFlow","ReportPlayerBehavior","ReportTeammatHurt",
             "ReportPlayerMoveRoute","ReportPlayerPosition","ReportAimFlow","ReportHitFlow",
-            "ReportAimbot","ReportSpeedHack","ReportMagicBullet",
+            "ReportWallHack","ReportAimbot","ReportSpeedHack","ReportMagicBullet",
             "ReportAbnormalMaterial","ReportDepthTestChange","ReportMemoryException",
             "ReportMaterialScan","ReportShaderOverride","ReportCircleFlow",
             "OnPlayerRPCValidateFailed","OnPlayerActorChannelError",
@@ -809,7 +940,7 @@ local function _BYPASS_SetupESPBypassTable()
             if oldStateChanged then return oldStateChanged(UID, state, ...) end
         end
 
-        GC._ESPReportHooksApplied = true
+        GC._WHABlocked = true
     end
 
     local function spoofTssSdk()
@@ -831,7 +962,7 @@ local function _BYPASS_SetupESPBypassTable()
         if not sm then return end
 
         local targetSubs = {
-            "ClientESPDetectionSubsystem",
+            "ClientWallhackDetectionSubsystem", "ClientESPDetectionSubsystem",
             "ClientAimTrackingSubsystem", "ShootVerifySubSystemClient",
             "ClientRenderCheckSubsystem", "ClientMemoryGuardSubsystem",
             "ClientKernelCheckSubsystem", "ClientHawkEyePatrolSubsystem",
@@ -850,7 +981,10 @@ local function _BYPASS_SetupESPBypassTable()
                     end
                 end
 
-                if sn == "ClientESPDetectionSubsystem" then                elseif sn == "ClientESPDetectionSubsystem" then
+                if sn == "ClientWallhackDetectionSubsystem" then
+                    sub.IsVisionNormal = returnTrue
+                    sub.GetVisibilityRate = function() return math.random(60, 85) end
+                elseif sn == "ClientESPDetectionSubsystem" then
                     sub.HasESP = returnFalse
                     sub.CheckOverlay = function() return "clean" end
                 elseif sn == "ClientAimTrackingSubsystem" then
@@ -897,7 +1031,7 @@ local function _BYPASS_SetupESPBypassTable()
         disableHiggsBoson()
     end
 
-    _G.ESPBypass = bypass
+    _G.WHABypass = bypass
 end
 
 -- ========================================================================
@@ -906,11 +1040,11 @@ end
 local function _BYPASS_Execute()
     if _G._BYPASS_DONE then return end
     local ok, err = pcall(function()
-        _G._ESP_BYPASS_ACTIVE = true
-        _BYPASS_InstallESPHandlers()
-        _BYPASS_SetupESPBypassTable()
-        if _G.ESPBypass and _G.ESPBypass.Init then
-            _G.ESPBypass.Init()
+        _G._WHA_BYPASS_ACTIVE = true
+        _BYPASS_InstallUltimateWallhackBypass()
+        _BYPASS_SetupWHABypassTable()
+        if _G.WHABypass and _G.WHABypass.Init then
+            _G.WHABypass.Init()
         end
         _G._BYPASS_DONE = true
         print("[ORDER] All bypasses executed")
@@ -935,47 +1069,6 @@ end -- V9.5 integration: exported callback retains the scoped helpers.
 -- MAIN SCRIPT CALLBACK BRIDGE | tracking and settings maintenance
 -- Each adapter runs the original game callback once, then its existing addition.
 -- ============================================================================
-do
-    local additions={
-        ReceiveBeginPlay=function(self)
-            _G.g_masterahsanyt_TrackedCharacters=_G.g_masterahsanyt_TrackedCharacters or {}
-            if self.Object then _G.g_masterahsanyt_TrackedCharacters[tostring(self.Object)]=self.Object end
-            if g_masterahsanyt_StartSettingsMaintenance then pcall(g_masterahsanyt_StartSettingsMaintenance,self) end
-            -- AUTO BYPASS TRIGGER: runs on pawn spawn.
-            if _G._BYPASS_Execute then pcall(_G._BYPASS_Execute) end
-        end,
-        ReceiveEndPlay=function(self)
-            if _G.g_masterahsanyt_TrackedCharacters and self.Object then
-                _G.g_masterahsanyt_TrackedCharacters[tostring(self.Object)]=nil
-            end
-        end,
-        BPOnRespawned=function(self)
-            _G.g_masterahsanyt_TrackedCharacters=_G.g_masterahsanyt_TrackedCharacters or {}
-            if self.Object then _G.g_masterahsanyt_TrackedCharacters[tostring(self.Object)]=self.Object end
-            -- AUTO BYPASS TRIGGER on respawn as well.
-            if _G._BYPASS_Execute then pcall(_G._BYPASS_Execute) end
-        end,
-        ReceiveOnRecycle=function(self)
-            if _G.g_masterahsanyt_TrackedCharacters and self.Object then
-                _G.g_masterahsanyt_TrackedCharacters[tostring(self.Object)]=nil
-            end
-        end,
-        ReceiveOnSpawn=function(self)
-            _G.g_masterahsanyt_TrackedCharacters=_G.g_masterahsanyt_TrackedCharacters or {}
-            if self.Object then _G.g_masterahsanyt_TrackedCharacters[tostring(self.Object)]=self.Object end
-            -- AUTO BYPASS TRIGGER on spawn.
-            if _G._BYPASS_Execute then pcall(_G._BYPASS_Execute) end
-        end,
-    }
-    for name,addition in pairs(additions) do
-        local originalCallback=BRPlayerCharacterBase[name]
-        local afterCallback=addition
-        BRPlayerCharacterBase[name]=function(self,...)
-            originalCallback(self,...)
-            if Client then afterCallback(self) end
-        end
-    end
-end
 -- MAIN SCRIPT CALLBACK BRIDGE END
 
 -- Immediate bypass attempt on script load (in case a pawn is already present).
@@ -987,8 +1080,8 @@ _G.LexusState = _G.LexusState or {}
 _G.LexusState.CustomTextData = _G.LexusState.CustomTextData or {}
 _G.LexusState.CustomTextData.IpadViewFOV = _G.LexusState.CustomTextData.IpadViewFOV or 120
 
--- g_masterahsanyt_GetLocalPlayer made by @Masterpiece2025
-local function g_masterahsanyt_GetLocalPlayer()
+-- g_UXOfficial_GetLocalPlayer made by @UX_Official
+local function g_UXOfficial_GetLocalPlayer()
     local ok, GDP = pcall(require, "GameLua.GameCore.Data.GameplayData")
     if not ok or not GDP then return nil end
     local player = GDP.GetPlayerCharacter()
@@ -996,9 +1089,9 @@ local function g_masterahsanyt_GetLocalPlayer()
     return nil
 end
 
--- g_masterahsanyt_ApplyiPadView made by @Masterpiece2025
-local function g_masterahsanyt_ApplyiPadView()
-    local player = g_masterahsanyt_GetLocalPlayer()
+-- g_UXOfficial_ApplyiPadView made by @UX_Official
+local function g_UXOfficial_ApplyiPadView()
+    local player = g_UXOfficial_GetLocalPlayer()
     if not player then return end
     local cam = player.ThirdPersonCameraComponent
     if not cam or not slua.isValid(cam) then return end
@@ -1017,35 +1110,28 @@ local function g_masterahsanyt_ApplyiPadView()
 end
 
 -- Persistent ESP feature settings.
-local g_masterahsanyt_ESPOptionDefaults = {
-    Name=false, Line=false, Box=false, Health=false, Distance=false, Skeleton=false, Counter=false
-}
-_G.g_masterahsanyt_ESPOptions = _G.g_masterahsanyt_ESPOptions or {}
-for k,v in pairs(g_masterahsanyt_ESPOptionDefaults) do
-    if _G.g_masterahsanyt_ESPOptions[k] == nil then _G.g_masterahsanyt_ESPOptions[k] = v end
-end
-local g_masterahsanyt_ESPSettingsFile = "MASTERPIECE_UMG_ESP_settings.lua"
-local function g_masterahsanyt_ESPSettingsPaths()
+local g_UXOfficial_ESPSettingsFile = "UXOfficial_UMG_ESP_settings.lua"
+local function g_UXOfficial_ESPSettingsPaths()
     local paths = {
-        "//storage/emulated/0/Android/data/com.tencent.ig/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/"..g_masterahsanyt_ESPSettingsFile,
-        "//storage/emulated/0/Android/data/com.vng.pubgmobile/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/"..g_masterahsanyt_ESPSettingsFile,
-        "//storage/emulated/0/Android/data/com.pubg.krmobile/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/"..g_masterahsanyt_ESPSettingsFile,
-        "//storage/emulated/0/Android/data/com.rekoo.pubgm/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/"..g_masterahsanyt_ESPSettingsFile,
-        "//storage/emulated/0/Android/data/com.pubg.imobile/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/"..g_masterahsanyt_ESPSettingsFile,
-        "Documents/ShadowTrackerExtra/Saved/SaveGames/"..g_masterahsanyt_ESPSettingsFile,
-        "ShadowTrackerExtra/Saved/SaveGames/"..g_masterahsanyt_ESPSettingsFile,
-        g_masterahsanyt_ESPSettingsFile
+        "//storage/emulated/0/Android/data/com.tencent.ig/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/"..g_UXOfficial_ESPSettingsFile,
+        "//storage/emulated/0/Android/data/com.vng.pubgmobile/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/"..g_UXOfficial_ESPSettingsFile,
+        "//storage/emulated/0/Android/data/com.pubg.krmobile/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/"..g_UXOfficial_ESPSettingsFile,
+        "//storage/emulated/0/Android/data/com.rekoo.pubgm/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/"..g_UXOfficial_ESPSettingsFile,
+        "//storage/emulated/0/Android/data/com.pubg.imobile/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/SaveGames/"..g_UXOfficial_ESPSettingsFile,
+        "Documents/ShadowTrackerExtra/Saved/SaveGames/"..g_UXOfficial_ESPSettingsFile,
+        "ShadowTrackerExtra/Saved/SaveGames/"..g_UXOfficial_ESPSettingsFile,
+        g_UXOfficial_ESPSettingsFile
     }
     local home=nil
     pcall(function() if os and os.getenv then home=os.getenv("HOME") end end)
     if type(home)=="string" and home~="" then
-        table.insert(paths,1,home.."/Documents/ShadowTrackerExtra/Saved/SaveGames/"..g_masterahsanyt_ESPSettingsFile)
+        table.insert(paths,1,home.."/Documents/ShadowTrackerExtra/Saved/SaveGames/"..g_UXOfficial_ESPSettingsFile)
     end
     return paths
 end
 -- Replace the SaveGames file only after write/flush/close succeed where Lua
 -- exposes rename. A failed temporary write keeps the last saved file intact.
-local function g_masterahsanyt_ESPWriteSettings(path,payload)
+local function g_UXOfficial_ESPWriteSettings(path,payload)
     local atomic=os and type(os.rename)=="function"
     local target=atomic and path..".tmp" or path
     local opened,file=pcall(io.open,target,"w")
@@ -1068,250 +1154,27 @@ local function g_masterahsanyt_ESPWriteSettings(path,payload)
     return ok,err,atomic
 end
 
-local g_masterahsanyt_ESPLoadedSettingsPath=nil
+local g_UXOfficial_ESPLoadedSettingsPath=nil
 
-local function g_masterahsanyt_ESPLoadSettings()
-    if not io or type(io.open) ~= "function" then return false end
-    local paths = g_masterahsanyt_ESPSettingsPaths()
-    local content=nil
-    for _,path in ipairs(paths) do
-        local ok,f=pcall(io.open,path,"r")
-        if ok and f then
-            local rok,text=pcall(function() return f:read("*a") end)
-            pcall(function() f:close() end)
-            if rok and type(text)=="string" and text~="" then content=text;g_masterahsanyt_ESPLoadedSettingsPath=path;break end
-        end
-    end
-    if not content then return false end
-    for k in pairs(g_masterahsanyt_ESPOptionDefaults) do
-        local v=content:match(k.."%s*=%s*(true)") or content:match(k.."%s*=%s*(false)")
-        if v then _G.g_masterahsanyt_ESPOptions[k]=(v=="true") end
-    end
-    return true
-end
-g_masterahsanyt_ESPLoadSettings()
-
--- Welcome-only UI, no login form, license requests or key handling.
+-- Welcome notice removed; close an instance left by a previous loaded version.
 do
-    local UI={Version="LunarUI.V9.WelcomeOnly.1"}
-    local function member(o,k)
-        if o==nil then return nil end
-        local ok,v=pcall(function() return o[k] end);if ok then return v end
+    local previous = _G.LunarWelcomeRuntime
+    if type(previous) == "table" then
+        previous.Shown = true
+        if type(previous.Stop) == "function" then pcall(previous.Stop) end
     end
-    local function valid(o)
-        if o==nil then return false end
-        local ok,v=pcall(slua.isValid,o);return ok and v==true
-    end
-    local vectorClass=rawget(_G,"FVector2D") or import("Vector2D")
-    local colorClass=rawget(_G,"FLinearColor") or import("LinearColor")
-    local function vector(x,y) return vectorClass(x,y) end
-    local function color(r,g,b,a)
-        local function linear(v) v=v/255;if v<=0.04045 then return v/12.92 end;return ((v+0.055)/1.055)^2.4 end
-        return colorClass(linear(r),linear(g),linear(b),a or 1)
-    end
-    local function visibility(w,v)
-        local fn=member(w,"SetWidgetVisibility") or member(w,"SetVisibility")
-        assert(type(fn)=="function","UI_VISIBILITY_UNAVAILABLE");fn(w,v)
-    end
-    local function parent()
-        local ok,t=pcall(require,"GameLua.Mod.BaseMod.Common.UI.InGameUITools")
-        if not ok or type(member(t,"GetMainControlBaseUI"))~="function" then return end
-        local found,root=pcall(t.GetMainControlBaseUI);if not found or not valid(root) then return end
-        local p=member(root,"CanvasPanel_0");if not valid(p) then p=member(root,"CanvasPanel_42") end
-        if valid(p) then return p end
-    end
-    local function destroy(d)
-        if not d then return end
-        d.Visible=false
-        if d.Event and d.Handle~=nil then pcall(function() d.Event:Remove(d.Handle) end) end
-        if valid(d.Container) then pcall(function() d.Container:RemoveFromParent() end) end
-        d.Event=nil;d.Handle=nil;d.Container=nil;d.Parent=nil
-        d.Button=nil;d.Title=nil;d.Detail=nil;d.Hint=nil;d.Design=nil;d.Cache=nil
-    end
-    -- Approved red/green frame, dark red/green heading, light full-color body.
-    -- All gradient/angle/brush work happens at construction. No animation,
-    -- background asset, network dependency, text outline or external backdrop.
-    function UI.Build()
-        local p=parent();if not p then return nil,"UI_NOT_READY" end
-        local enums=UEnums.ESlateVisibility
-        local passive=enums.SelfHitTestInvisible
-        if enums.Visible==nil or passive==nil then return nil,"UI_ENUM_UNAVAILABLE" end
-        local W,H=600,276
-        local scale=0.8
-        pcall(function()
-            local v=p:GetCachedGeometry():GetLocalSize()
-            if v.X>24 and v.Y>24 then scale=math.min(scale,(v.X-24)/W,(v.Y-24)/H) end
-        end)
-        local d={Parent=p,Visible=false,Scale=scale}
-        local ok,buildError=pcall(function()
-            local function make(class,outer)
-                local w=CGame:NewObjectFromPath("/Script/UMG."..class,outer)
-                assert(valid(w),"UI_WIDGET_UNAVAILABLE");return w
-            end
-            d.Container=make("CanvasPanel",p)
-            local design=make("CanvasPanel",d.Container);d.Design=design
-            local artRoot=design
-            local canCache,cache=pcall(make,"InvalidationBox",d.Container)
-            if canCache and valid(cache) and type(member(cache,"SetCanCache"))=="function" then
-                local attached=pcall(function()cache:AddChild(design);cache:SetCanCache(true);visibility(cache,passive)end)
-                if attached then artRoot=cache;d.Cache=cache end
-            end
-            local artSlot=d.Container:AddChildToCanvas(artRoot)
-            artSlot:SetAutoSize(false);artSlot:SetPosition(vector(0,0));artSlot:SetSize(vector(W,H));artSlot:SetZOrder(1)
-            visibility(design,passive)
-            local function add(w,x,y,ww,hh,z,dynamic)
-                local slot=(dynamic and d.Container or design):AddChildToCanvas(w)
-                slot:SetAutoSize(false);slot:SetPosition(vector(x,y));slot:SetSize(vector(ww,hh));slot:SetZOrder(z)
-                return slot
-            end
-            local function rect(x,y,ww,hh,c,z)
-                local w=make("Border",d.Container);w:SetBrushColor(c);visibility(w,passive)
-                add(w,x,y,ww,hh,z);return w
-            end
-            local function sample(stops,t,opacity)
-                t=math.max(0,math.min(1,t));local a,b,u
-                if t<=.5 then a,b,u=stops[1],stops[2],t*2 else a,b,u=stops[2],stops[3],(t-.5)*2 end
-                return color(a[1]+(b[1]-a[1])*u,a[2]+(b[2]-a[2])*u,a[3]+(b[3]-a[3])*u,opacity)
-            end
-            local function panel(x,y,ww,hh,cut,stops,z,columns,opacity)
-                columns=math.min(columns,12) -- Static cached gradient geometry.
-                for i=0,columns-1 do
-                    local a=ww*i/columns;local b=ww*(i+1)/columns
-                    local inset=math.max(0,cut-math.min(a,ww-b))
-                    rect(x+a,y+inset,b-a,hh-inset*2,sample(stops,(i+.5)/columns,opacity),z)
-                end
-            end
-            local function rail(x,y,ww,hh,stops,z,columns)
-                columns=math.min(columns,12)
-                for i=0,columns-1 do
-                    rect(x+ww*i/columns,y,ww/columns,hh,sample(stops,(i+.5)/columns),z)
-                end
-            end
-            local function line(ax,ay,bx,by,th,c,z)
-                local dx,dy=bx-ax,by-ay
-                local len=math.sqrt(dx*dx+dy*dy)
-                if len<=0 then return end
-                local angle
-                if dx==0 then angle=dy>=0 and 90 or -90
-                else angle=math.atan(dy/dx)*180/math.pi;if dx<0 then angle=angle+180 end end
-                local w=rect((ax+bx-len)/2,(ay+by-th)/2,len,th,c,z)
-                w:SetRenderTransformPivot(vector(.5,.5));w:SetRenderAngle(angle)
-            end
-            local slate=import("SlateColor")
-            local fontObject
-            if slua and type(slua.loadObject)=="function" then
-                local loaded,obj=pcall(slua.loadObject,"/Engine/EngineFonts/Roboto.Roboto")
-                if loaded and valid(obj) then fontObject=obj end
-            end
-            local function style(w,size,c,bold)
-                local font=member(w,"Font")
-                if font then
-                    if type(font)=="table" then local copy={};for k,v in pairs(font) do copy[k]=v end;font=copy end
-                    font.Size=size
-                    if fontObject then font.FontObject=fontObject;font.TypefaceFontName=bold and "Bold" or "Regular" end
-                    if font.OutlineSettings then
-                        local outline=font.OutlineSettings
-                        if type(outline)=="table" then local copy={};for k,v in pairs(outline) do copy[k]=v end;outline=copy end
-                        outline.OutlineSize=0;font.OutlineSettings=outline
-                    end
-                    w:SetFont(font)
-                end
-                w:SetColorAndOpacity(slate(c))
-                pcall(function()w:SetShadowOffset(vector(0,0));w:SetShadowColorAndOpacity(color(0,0,0,0))end)
-                pcall(function() w:SetAutoWrapText(true) end)
-            end
-            local function text(value,x,y,ww,hh,size,c,z,bold,center,dynamic)
-                local w=make("TextBlock",d.Container);w:SetText(value);style(w,size,c,bold)
-                visibility(w,passive);add(w,x,y,ww,hh,z,dynamic)
-                if center then pcall(function() w:SetJustification(1) end) end
-                return w
-            end
-            local frame={{235,43,67},{132,80,46},{21,212,120}}
-            local bright={{255,150,159},{241,212,180},{149,255,197}}
-            local edge={{124,15,35},{65,51,28},{6,91,48}}
-            local body={{255,162,154},{255,239,197},{139,239,176}}
-            local header={{141,20,43},{76,48,38},{7,95,53}}
-            local gold={{188,108,59},{242,219,164},{114,179,105}}
-            local white=color(255,255,255)
-            local forest=color(10,48,26)
-            -- Perimeter only: an opaque full-panel backing would destroy
-            -- the requested body transparency even with alpha on the body.
-            panel(6,6,W-12,H-12,10,body,2,24,.76)
-            rail(13,0,W-26,6,frame,3,24)
-            rail(13,H-6,W-26,6,frame,3,24)
-            rect(0,13,6,H-26,color(235,43,67),3)
-            rect(W-6,13,6,H-26,color(21,212,120),3)
-            rail(13,1,W-26,1.5,bright,3,24)
-            rail(13,H-3,W-26,1.5,edge,3,24)
-            rect(1,13,1.5,H-26,color(255,141,154),3)
-            rect(W-3,13,1.5,H-26,color(142,255,193),3)
-            for _,s in ipairs({{1,13,13,1},{1,H-13,13,H-1}}) do line(s[1],s[2],s[3],s[4],2,color(255,159,166),3) end
-            for _,s in ipairs({{W-13,1,W-1,13},{W-13,H-1,W-1,H-13}}) do line(s[1],s[2],s[3],s[4],2,color(155,255,200),3) end
-            panel(10,10,W-20,65,16,gold,4,24)
-            panel(13,13,W-26,59,14,header,5,32)
-            d.Title=text("Welcome to @diablomodshacks Lua mod",24,22,W-48,42,19,white,7,true,true)
-            local pw=math.min(340,W-72);local px=(W-pw)/2
-            panel(px,99,pw,51,12,gold,4,16)
-            panel(px+3,102,pw-6,45,10,{{179,29,52},{231,73,87},{178,26,47}},5,20)
-            d.Detail=text("Kill limit 8-10",px+16,109,pw-32,34,23,white,7,true,true)
-            d.Hint=text("Play smart and avoid report",30,165,W-60,32,17,forest,7,true,true)
-            local button=make("Button",d.Container);d.Button=button
-            local by,bh,bw=212,42,202;local bx=(W-bw)/2
-            panel(bx-4,by-3,bw+8,bh+6,9,gold,4,16)
-            panel(bx,by,bw,bh,8,{{0,112,51},{1,149,68},{0,99,46}},5,16)
-            pcall(function() button:SetBackgroundColor(color(255,255,255,0)) end)
-            visibility(button,enums.Visible)
-            local label=make("TextBlock",button);label:SetText("OK");style(label,17,white,true);visibility(label,passive)
-            local labelSlot=button:AddChild(label)
-            pcall(function() labelSlot:SetHorizontalAlignment(2);labelSlot:SetVerticalAlignment(2) end)
-            add(button,bx,by,bw,bh,9,true)
-            d.Event=button.OnClicked
-            d.Handle=d.Event:Add(function()
-                if not d.Visible or d.Busy then return end
-                destroy(d);d.Dismissed=true
-                local welcome=_G.LunarWelcomeRuntime
-                if welcome and welcome.WelcomeUI==d then welcome.WelcomeUI=nil end
-            end)
-            local slot=p:AddChildToCanvas(d.Container);slot:SetAutoSize(false);slot:SetSize(vector(W,H));slot:SetZOrder(9200)
-            local anchors=slot:GetAnchors();anchors.Minimum=vector(.5,.5);anchors.Maximum=vector(.5,.5)
-            slot:SetAnchors(anchors);slot:SetAlignment(vector(.5,.5));slot:SetPosition(vector(0,0))
-            d.Container:SetRenderTransformPivot(vector(.5,.5));d.Container:SetRenderScale(vector(scale,scale))
-            visibility(d.Container,passive)
-        end)
-        if not ok then UI.LastBuildError=tostring(buildError);destroy(d);return nil,"UI_BUILD_UNAVAILABLE" end
-        UI.LastBuildError=nil
-        d.Visible=true;return d
-    end
-    _G.LunarUIAssetCache=nil
-    -- Existing welcome widgets are retired cleanly on hot reload.
-    local previous=_G.LunarWelcomeRuntime or _G.LunarLoginRuntime
-    if previous and type(previous.DestroyUI)=="function" then pcall(previous.DestroyUI) end
-    _G.LunarLoginRuntime=nil -- Remove the old login runtime, including any visible panel.
-    local L={NeedsUpdate=true,WelcomeShown=true,UIFactory=UI}
-    _G.LunarWelcomeRuntime=L
-    L.DestroyUI=function()
-        destroy(L.WelcomeUI)
-        L.WelcomeUI=nil
-    end
-    L.Update=function()
-        if L.WelcomeShown then L.NeedsUpdate=false;return end
-        local d=UI.Build()
-        if d then L.WelcomeUI=d;L.WelcomeShown=true;L.NeedsUpdate=false end
-    end
-    -- Delete legacy login entry points; the UI no longer collects credentials.
-    _G.MasterLicenseLogin=nil
-    _G.MasterLicenseLogout=nil
-    _G.MasterLicenseStatus=nil
+    _G.LunarWelcomeRuntime = nil
 end
 
--- Settings registration follows the supplied working native-page reference.
--- Feature rows and option values remain owned by this script.
-local g_masterahsanyt_EnsureHackMenu
+-- 4.7 native tabs: Privacy | Social | ESP MENU | Other Hack Features.
+-- Feature rows and option values stay owned by this script.
+local g_UXOfficial_EnsureHackMenu
 do
-    local VERSION = "LunarSettings.V9.6.LastPage.NoV1NoWall"
+    local VERSION = "LunarSettings.4.7.NativeSocial.Split.R8"
     local function runtime()
         local state = _G.LunarNativeSettingsRuntime
         if type(state) ~= "table" then state = {}; _G.LunarNativeSettingsRuntime = state end
+        state.Page, state.OtherPage = nil, nil -- Retire previous placements.
         return state
     end
     local function member(object, key)
@@ -1330,32 +1193,94 @@ do
         assert(type(value) == "table", name .. ": SETTINGS_MODULE_NOT_READY")
         return value
     end
-    local function register(catalog, page)
-        if type(catalog) ~= "table" or type(page) ~= "table" then return false end
-        -- A live page already occupying the last slot needs no mutation.
-        if catalog[#catalog] == page then
-            local duplicate = false
-            for i = 1, #catalog - 1 do
-                if type(catalog[i]) == "table" and catalog[i].Key == "HackMenu" then
-                    duplicate = true
-                    break
+    -- Verified against the supplied 4.7 OBB's SettingPageDefine and Setting_Main.
+    local PARENT_KEY = "PrivacyAndSocial"
+    local ESP_KEY = "LunarESPMenu"
+    local OTHER_HACK_KEY = "LunarOtherHackFeatures"
+    local function attachESP(parent, category)
+        local otherHack = runtime().OtherHackCategory
+        if type(parent) ~= "table" or parent.Key ~= PARENT_KEY
+            or type(parent.Category) ~= "table" or type(category) ~= "table"
+            or type(category.Stack) ~= "table" or type(otherHack) ~= "table"
+            or type(otherHack.Stack) ~= "table" then return false end
+        local original = parent.Category
+        local privacy, social, privacyCount, socialCount = nil, nil, 0, 0
+        for i, item in ipairs(original) do
+            if type(item) == "table" then
+                if item.Key == "Privacy" then privacy, privacyCount = i, privacyCount + 1 end
+                if item.Key == "Social" then social, socialCount = i, socialCount + 1 end
+            end
+        end
+        if privacyCount ~= 1 or socialCount ~= 1 or privacy >= social then return false end
+        local result, insertedAt = {}, nil
+        for _, item in ipairs(original) do
+            if type(item) ~= "table" or (item.Key ~= ESP_KEY and item.Key ~= OTHER_HACK_KEY) then
+                result[#result + 1] = item
+                if type(item) == "table" and item.Key == "Social" then
+                    result[#result + 1] = category
+                    insertedAt = #result
+                    result[#result + 1] = otherHack
                 end
             end
-            if not duplicate then return true end
         end
+        local same = #original == #result
+        if same then
+            for i, item in ipairs(result) do
+                if original[i] ~= item then same = false; break end
+            end
+        end
+        -- Preserve native entries/callbacks and isolate the category array.
+        if not same then parent.Category = result end
+        local state = runtime()
+        state.ParentPageKey, state.ParentUIKey = parent.Key, parent.UIKey
+        state.ESPCategoryIndex, state.CategoryCount = insertedAt, #result
+        state.OtherHackCategoryIndex = insertedAt + 1
+        return true
+    end
+    local function registerDefinitions(pages, category)
+        if type(pages) ~= "table" then return false end
+        pages.HackMenu = nil
+        pages.LunarOtherOptions = nil
+        -- The ESP descriptor is a category, never a sidebar page definition.
+        pages.LunarESPMenu = nil
+        pages.LunarOtherHackFeatures = nil
+        local other = pages.Other
+        if type(other) == "table" and type(other.Category) == "table" then
+            local clean, changed = {}, false
+            for _, item in ipairs(other.Category) do
+                if type(item) == "table" and (item.Key == "Lunar_ESP_V1" or item.Key == "Lunar_Other") then
+                    changed = true
+                else clean[#clean + 1] = item end
+            end
+            if changed then other.Category = clean end
+        end
+        return attachESP(pages[PARENT_KEY], category)
+    end
+    local function register(catalog, category, pages)
+        if type(catalog) ~= "table" then return false end
         for i = #catalog, 1, -1 do
-            local entry = catalog[i]
-            if type(entry) == "table" and entry.Key == "HackMenu" then
+            local item = catalog[i]
+            local key = type(item) == "table" and item.Key or item
+            if key == "HackMenu" or key == "LunarOtherOptions" or key == ESP_KEY or key == OTHER_HACK_KEY then
                 table.remove(catalog, i)
             end
         end
-        catalog[#catalog+1] = page
-        return true
+        local found = false
+        for _, item in ipairs(catalog) do
+            if type(item) == "table" and item.Key == PARENT_KEY then
+                found = attachESP(item, category) or found
+            elseif item == PARENT_KEY and type(pages) == "table" then
+                found = attachESP(pages[PARENT_KEY], category) or found
+            end
+        end
+        return found
     end
     local function looksLikeCatalog(value, allowEmpty)
         if type(value) ~= "table" then return false end
         local first = value[1]
         if type(first) == "table" and first.Key ~= nil then return true end
+        local pages = runtime().PageDefine
+        if type(first) == "string" and type(pages) == "table" and pages[first] ~= nil then return true end
         return allowEmpty and next(value) == nil
     end
     local function isMainSettings(config)
@@ -1375,17 +1300,19 @@ do
         if config == manager then actual, first = args[1], 2 end
         if not isMainSettings(actual) then return end
         local state = runtime()
-        if not state.Page then return end
+        if not state.ESPPage then return end
         state.LastShowUIInjected = false
         for i = first, count do
             if looksLikeCatalog(args[i], false) then
-                state.LastShowUIInjected = register(args[i], state.Page)
-                state.LastShowUICatalogIndex = i
-                break
+                state.LastShowUIInjected = register(args[i], state.ESPPage, state.PageDefine)
+                if state.LastShowUIInjected then
+                    state.LastShowUICatalogIndex = i
+                    break
+                end
             end
         end
         if not state.LastShowUIInjected and looksLikeCatalog(args[first], true) then
-            state.LastShowUIInjected = register(args[first], state.Page)
+            state.LastShowUIInjected = register(args[first], state.ESPPage, state.PageDefine)
             state.LastShowUICatalogIndex = first
         end
     end
@@ -1406,14 +1333,9 @@ do
             if type(show) == "function" then
                 local record = member(manager, "__LunarSettingsUIHook")
                 if type(record) ~= "table" or record.Version ~= VERSION or record.Wrapper ~= show then
-                    -- Unwrap our previous version instead of nesting its older
-                    -- ShowUI handler, which could reinsert this tab at the top.
-                    local baseShow = show
-                    if type(record) == "table" and record.Wrapper == show and
-                        type(record.Original) == "function" then
-                        baseShow = record.Original
-                    end
-                    record = {Version = VERSION, Original = baseShow}
+                    if type(record) == "table" and record.Wrapper == show
+                        and type(record.Original) == "function" then show = record.Original end
+                    record = {Version = VERSION, Original = show}
                     record.Wrapper = function(config, ...)
                         local current = runtime()
                         -- Register again before opening, including rebuilt mode catalogs.
@@ -1439,9 +1361,9 @@ do
         for _, manager in ipairs(state.Managers or {}) do
             local config = member(manager, "UI_Config")
             if config then
-                for _, key in ipairs({"Switcher", "Slider"}) do
+                for _, key in ipairs({"Switcher", "Slider", "Title"}) do
                     if type(aliases[key]) ~= "table" then
-                        local value = member(config, "Setting_Option_" .. key)
+                        local value = member(config, key == "Title" and "Setting_Title" or ("Setting_Option_" .. key))
                         if type(value) == "table" then aliases[key] = value end
                     end
                 end
@@ -1459,34 +1381,40 @@ do
                 if ok then catalog = value; state.ModeCatalogError = nil
                 else state.ModeCatalogError = tostring(value) end
             end
-            if type(catalog) == "table" then register(catalog, state.Page) end
+            if type(catalog) == "table" then
+                state.Registered = register(catalog, state.ESPPage, state.PageDefine) or state.Registered
+            end
         end
     end
     local function buildPage(F, AliasMap, sliderReady)
     local function featureState() return _G.LunarFeatures end
     local function value(c,v) if v==nil then return c end return v end
-    local function espAll()
-        return {Key="LunarV2_All",UI=AliasMap.Switcher,Text="All ESP",
+    local function espAll(version)
+        return {Key="LunarV"..version.."_All",UI=AliasMap.Switcher,Text="All ESP",
             LunarBulk=true,
             SwitcherText={"All On","All Off"},
             EventType=F.ESPSettingsEventType,EventID=F.ESPSettingsEventID,
-            GetFunc=function() return featureState().GetESPAll(2) end,
-            SetFunc=function(c,v) return featureState().SetESPAll(2,value(c,v)) end}
+            GetFunc=function() return featureState().GetESPAll(version) end,
+            SetFunc=function(c,v) return featureState().SetESPAll(version,value(c,v)) end}
     end
-    local function espSwitch(key,label)
-        return {Key="MasterpieceESP_"..key,
+    local function espSwitch(version,key,label)
+        return {Key=version==1 and ("LunarV1_"..key) or ("UXOfficialESP_"..key),
             UI=AliasMap.Switcher,Text=label,
             EventType=F.ESPSettingsEventType,EventID=F.ESPSettingsEventID,
-            GetFunc=function() return _G.g_masterahsanyt_ESPOptions[key]==true end,
-            SetFunc=function(c,v) return featureState().SetESP(2,key,value(c,v)) end}
+            GetFunc=function()
+                local options=_G.g_Botmater_ESPOptions
+                return options[key]==true
+            end,
+            SetFunc=function(c,v) return featureState().SetESP(version,key,value(c,v)) end}
     end
-    local V2={espAll(),
-        espSwitch("Name","ESP NAME"),espSwitch("Line","ESP LINE"),espSwitch("Box","ESP BOX"),
-        espSwitch("Health","ESP HEALTH"),espSwitch("Distance","ESP DISTANCE"),
-        espSwitch("Skeleton","ESP SKELETON"),espSwitch("Counter","ESP COUNTER")}
+    local V1={espAll(1)}
+    for _,entry in ipairs({{"Name","ESP NAME"},{"Line","ESP LINE"},{"Health","ESP HEALTH"},{"Distance","ESP DISTANCE"},{"Skeleton","ESP SKELETON"},{"EnemyCounter","ESP COUNTER"}}) do
+        V1[#V1+1]=espSwitch(1,entry[1],entry[2])
+    end
     local Other={
-        {Key="LunarIpad",UI=AliasMap.Switcher,Text="iPad View",ExpandIndex=0,
-            GetFunc=function() return _G.LexusConfig.IpadView end,
+        {Key="LunarWall",UI=AliasMap.Switcher,Text="Wall Hack",ExpandIndex=0,EventType=F.ESPSettingsEventType,EventID=3,GetFunc=function() return featureState().Settings.WallEnabled end,
+            SetFunc=function(c,v) featureState().SetWall(value(c,v));return true end},
+        {Key="LunarIpad",UI=AliasMap.Switcher,Text="iPad View",ExpandIndex=0,GetFunc=function() return _G.LexusConfig.IpadView end,
             SetFunc=function(c,v) featureState().SetIpad(value(c,v));return true end},
         {Key="LunarAim",UI=AliasMap.Switcher,Text="Aimbot V1",ExpandIndex=0,
             EventType=F.AimSettingsEventType,EventID=F.AimSettingsEventID,
@@ -1505,7 +1433,7 @@ do
             end}
     end
     if sliderReady then
-        table.insert(Other,2,rangeItem("LunarIpadFOV","iPad FOV",90,120,"LunarIpad",
+        table.insert(Other,3,rangeItem("LunarIpadFOV","iPad FOV",90,120,"LunarIpad",
             function() return featureState().Settings.IpadFOV end,"SetIpadFOV"))
     end
     if sliderReady then
@@ -1520,15 +1448,41 @@ do
         EventType=F.AimSettingsEventType,EventID=F.AimSettingsEventID,
         GetFunc=function() return featureState().Settings.Aim2Enabled end,
         SetFunc=function(c,v) featureState().SetAim2(value(c,v));return true end}
+    Other[#Other+1]={Key="LunarMagic",UI=AliasMap.Switcher,Text="Magic bullet",ExpandIndex=0,
+        EventType=F.AimSettingsEventType,EventID=F.AimSettingsEventID,
+        GetFunc=function() return featureState().Settings.MagicEnabled end,
+        SetFunc=function(c,v) featureState().SetMagic(value(c,v));return true end}
+    if sliderReady then
+        Other[#Other+1]=rangeItem("LunarAimCircle","Aim circle",120,240,nil,
+            function() return featureState().Settings.AimCircle end,"SetAimCircle")
+    end
     Other[#Other+1]={Key="LunarMortarAim",UI=AliasMap.Switcher,Text="Mortar aim",
         GetFunc=function() return featureState().Settings.MortarEnabled end,
         SetFunc=function(c,v) featureState().SetMortar(value(c,v));return true end}
-    local page={Key="HackMenu",Text="			",UIKey="Setting_Page_Privacy",Category={
-        {Key="Lunar_ESP_V2",Text="ESP V2",Stack=V2},
-        {Key="Lunar_Other",Text="Other Features",Stack=Other}
-    }}
+    local names={"Pink","White","Cyan","Green","Yellow","Saffron","Red"}
+    for i,entry in ipairs({{"WallVisible","Visible color"},{"WallOccluded","Behind-wall color"}}) do
+        local key,label=entry[1],entry[2]
+        table.insert(Other,1+i,{Key="Lunar"..key,UI=AliasMap.CompactSwitcher or AliasMap.Switcher,Text=label,
+            EventType=F.ESPSettingsEventType,EventID=3,
+            ExpandHandle="LunarWall",SwitcherText=names,SwitcherValue={1,2,3,4,5,6,7},
+            GetFunc=function() return featureState().Settings[key] end,
+            SetFunc=function(c,v) return featureState().SetWallColor(key,value(c,v)) end})
+    end
+    -- Each native category owns its own flat option Stack.
+    local function buildStack(key, text, rows)
+        local stack = {}
+        if type(AliasMap.Title) == "table" then
+            stack[#stack + 1] = {Key=key, UI=AliasMap.Title, Text=text}
+        end
+        for _, row in ipairs(rows) do stack[#stack + 1] = row end
+        return stack
+    end
+    local page={Key="LunarESPMenu",Text="ESP MENU",
+        Stack=buildStack("Lunar_ESP_V1_Title", "ESP V1", V1)}
+    local otherHack={Key="LunarOtherHackFeatures",Text="Other Hack Features",
+        Stack=buildStack("Lunar_Other_Title", "Other Hack Features", Other)}
 
-        return page
+        return page, otherHack
     end
     local function initialize(state)
         local F = _G.LunarFeatures
@@ -1543,21 +1497,21 @@ do
         -- Rebuild with both original slider rows as soon as their UI is available.
         local sliderReady = type(aliases.Slider) == "table"
         local compact = aliases.CompactSwitcher or aliases.Switcher
-        local rebuild = state.Version ~= VERSION or not state.Page
+        local rebuild = state.Version ~= VERSION or not state.ESPPage or not state.OtherHackCategory
             or state.Features ~= F or state.Alias ~= aliases
             or state.Switcher ~= aliases.Switcher or state.Slider ~= aliases.Slider
-            or state.CompactSwitcher ~= compact
+            or state.CompactSwitcher ~= compact or state.Title ~= aliases.Title
         if rebuild then
-            state.Page = buildPage(F, aliases, sliderReady)
+            state.ESPPage, state.OtherHackCategory = buildPage(F, aliases, sliderReady)
             state.PageBuilds = (state.PageBuilds or 0) + 1
         end
         state.Version, state.Features, state.PageDefine, state.Catalog = VERSION, F, pages, catalog
         state.Alias, state.Switcher, state.Slider = aliases, aliases.Switcher, aliases.Slider
-        state.CompactSwitcher = compact
+        state.CompactSwitcher, state.Title = compact, aliases.Title
         state.SliderReady = sliderReady
-        state.DeferredSliderRows = sliderReady and 0 or 2
-        pages.HackMenu = state.Page
-        state.Registered = register(catalog, state.Page)
+        state.DeferredSliderRows = sliderReady and 0 or 3
+        state.Registered = registerDefinitions(pages, state.ESPPage)
+        state.Registered = register(catalog, state.ESPPage, pages) or state.Registered
         syncModeCatalogs(state)
 
         -- Bulk selector enhancement is optional; its failure cannot block the page.
@@ -1573,13 +1527,14 @@ do
         state.Ready = state.Registered and state.HookInstalled == true
         if state.Ready then
             state.LastError = nil
-            _G.HackMenuInitialized = "MASTERAHSAN_NATIVE_SETTINGS_V9_2"
+            _G.HackMenuInitialized = "UXOfficial_PRIVACY_SOCIAL_SPLIT_4_7_R8"
+        elseif not state.Registered then state.LastError = "NATIVE_PRIVACY_SOCIAL_CATEGORIES_NOT_READY"
         else state.LastError = "SETTINGS_UI_MANAGER_NOT_READY" end
         return state.Ready
     end
-    g_masterahsanyt_EnsureHackMenu = function()
+    g_UXOfficial_EnsureHackMenu = function()
         local state = runtime()
-        state.Ensure = g_masterahsanyt_EnsureHackMenu
+        state.Ensure = g_UXOfficial_EnsureHackMenu
         if state.Initializing then return false end
         state.Initializing = true
         state.Attempts = (state.Attempts or 0) + 1
@@ -1594,14 +1549,18 @@ do
     end
     _G.LunarSettingsDiagnostics = function()
         local state = runtime()
-        local timer = _G.__MasterShotFastRunner
+        local timer = _G.__UXOfficialShotFastRunner
         return {version = state.Version, ready = state.Ready == true,
             registered = state.Registered == true, attempts = state.Attempts or 0,
             lastError = state.LastError, hookInstalled = state.HookInstalled == true,
             hookCount = state.HookCount or 0, hookError = state.HookError,
             managerModuleError = state.ManagerModuleError,
-            pageBuilt = state.Page ~= nil, pageBuilds = state.PageBuilds or 0,
-            pageUIKey = state.Page and state.Page.UIKey or nil,
+            pageBuilt = state.ESPPage ~= nil, pageBuilds = state.PageBuilds or 0,
+            pageUIKey = state.ParentUIKey, placement = "PrivacyAndSocial.AfterSocial.SplitTabs",
+            parentPageKey = state.ParentPageKey, espCategoryIndex = state.ESPCategoryIndex,
+            otherHackCategoryIndex = state.OtherHackCategoryIndex,
+            categoryCount = state.CategoryCount, stackRows = state.ESPPage and #state.ESPPage.Stack or 0,
+            otherHackStackRows = state.OtherHackCategory and #state.OtherHackCategory.Stack or 0,
             sliderReady = state.SliderReady == true, deferredSliderRows = state.DeferredSliderRows,
             lastShowUIInjected = state.LastShowUIInjected,
             lastShowUICatalogIndex = state.LastShowUICatalogIndex,
@@ -1610,8 +1569,8 @@ do
     end
 end
 
--- ESP configuration made by @Masterpiece2025
-_G.g_masterahsanyt_MasterShotESP = _G.g_masterahsanyt_MasterShotESP or {
+-- ESP configuration made by @UX_Official
+_G.g_UXOfficial_UXOfficialShotESP = _G.g_UXOfficial_UXOfficialShotESP or {
 
     Enabled = true,
     MaxRangeMeters = 450.0,
@@ -1621,7 +1580,7 @@ _G.g_masterahsanyt_MasterShotESP = _G.g_masterahsanyt_MasterShotESP or {
     ScanInterval = 0.35,
     UpdateInterval = 1.0 / 60.0,
     WidgetBuildBudget = 96, -- New line widgets per update; existing widgets stay live.
-    Profile = false,       -- Optional CPU timing in _G.g_masterahsanyt_ESPDiagnostics.
+    Profile = false,       -- Optional CPU timing in _G.g_UXOfficial_ESPDiagnostics.
     TransformInterval = 0.60,
     MaxRendered = 8,
 
@@ -1636,32 +1595,32 @@ _G.g_masterahsanyt_MasterShotESP = _G.g_masterahsanyt_MasterShotESP or {
     DistanceFontSize = 20,
     DistanceBelowFeet = 8.0,
 }
-if (tonumber(_G.g_masterahsanyt_MasterShotESP.MaxRendered) or 0) < 1 then
-    _G.g_masterahsanyt_MasterShotESP.MaxRendered = 8
+if (tonumber(_G.g_UXOfficial_UXOfficialShotESP.MaxRendered) or 0) < 1 then
+    _G.g_UXOfficial_UXOfficialShotESP.MaxRendered = 8
 end
-if (tonumber(_G.g_masterahsanyt_MasterShotESP.MaxRangeMeters) or 0) < 400.0 then
-    _G.g_masterahsanyt_MasterShotESP.MaxRangeMeters = 450.0
+if (tonumber(_G.g_UXOfficial_UXOfficialShotESP.MaxRangeMeters) or 0) < 400.0 then
+    _G.g_UXOfficial_UXOfficialShotESP.MaxRangeMeters = 450.0
 end
 -- Upgrade a table retained by an earlier hot-reload to the new readable marker size.
-if (tonumber(_G.g_masterahsanyt_MasterShotESP.DistanceFontSize) or 0) < 20 then
-    _G.g_masterahsanyt_MasterShotESP.DistanceFontSize = 20
+if (tonumber(_G.g_UXOfficial_UXOfficialShotESP.DistanceFontSize) or 0) < 20 then
+    _G.g_UXOfficial_UXOfficialShotESP.DistanceFontSize = 20
 end
 -- Counters are 20% larger than the previous 182x28 revision.
-_G.g_masterahsanyt_MasterShotESP.CounterWidth=218.4
-_G.g_masterahsanyt_MasterShotESP.CounterHeight=33.6
-_G.g_masterahsanyt_MasterShotESP.CounterDiamondSize=0.0
+_G.g_UXOfficial_UXOfficialShotESP.CounterWidth=218.4
+_G.g_UXOfficial_UXOfficialShotESP.CounterHeight=33.6
+_G.g_UXOfficial_UXOfficialShotESP.CounterDiamondSize=0.0
 
 -- Upgrade only the shipped 30 Hz default on the first performance revision.
-if not _G.g_masterahsanyt_MasterShotESP.PerformanceRevision then
-    if _G.g_masterahsanyt_MasterShotESP.UpdateInterval == 0.033 then
-        _G.g_masterahsanyt_MasterShotESP.UpdateInterval = 1.0 / 60.0
+if not _G.g_UXOfficial_UXOfficialShotESP.PerformanceRevision then
+    if _G.g_UXOfficial_UXOfficialShotESP.UpdateInterval == 0.033 then
+        _G.g_UXOfficial_UXOfficialShotESP.UpdateInterval = 1.0 / 60.0
     end
-    _G.g_masterahsanyt_MasterShotESP.PerformanceRevision = 1
+    _G.g_UXOfficial_UXOfficialShotESP.PerformanceRevision = 1
 end
-_G.MasterShotESP = _G.g_masterahsanyt_MasterShotESP
+_G.UXOfficialShotESP = _G.g_UXOfficial_UXOfficialShotESP
 
--- ESP runtime state made by @Masterpiece2025
-local g_masterahsanyt_ShotESP = {
+-- ESP runtime state made by @UX_Official
+local g_UXOfficial_ShotESP = {
     Canvas = nil,
     RootUI = nil,
     Counter = nil,
@@ -1728,13 +1687,13 @@ pcall(function() GameplayStaticsESP = import("GameplayStatics") end)
 local ESPGameplayData=nil
 pcall(function() ESPGameplayData=require("GameLua.GameCore.Data.GameplayData") end)
 
--- g_masterahsanyt_ESPV2 made by @Masterpiece2025
-local function g_masterahsanyt_ESPV2(x, y)
+-- g_UXOfficial_ESPV2 made by @UX_Official
+local function g_UXOfficial_ESPV2(x, y)
     if V2 then return V2(x, y) end
     return {X = x, Y = y}
 end
 
-local function g_masterahsanyt_ESPV3(x, y, z)
+local function g_UXOfficial_ESPV3(x, y, z)
     if V3 then
         local ok, v = pcall(V3, x, y, z)
         if ok and v then return v end
@@ -1742,58 +1701,58 @@ local function g_masterahsanyt_ESPV3(x, y, z)
     return {X = x, Y = y, Z = z}
 end
 
--- ESP color made by @Masterpiece2025
-local function g_masterahsanyt_ESPColor(r, g, b, a)
+-- ESP color made by @UX_Official
+local function g_UXOfficial_ESPColor(r, g, b, a)
     if LinearColor then return LinearColor(r, g, b, a or 1.0) end
     return {R=r, G=g, B=b, A=a or 1.0}
 end
 
--- ESP color theme made by @Masterpiece2025
-local ESP_REAL = g_masterahsanyt_ESPColor(0.90, 0.14, 0.14, 0.98)
-local ESP_BOT  = g_masterahsanyt_ESPColor(0.18, 0.86, 0.36, 0.98)
-local ESP_WHITE = g_masterahsanyt_ESPColor(1.0, 1.0, 1.0, 1.0)
-local ESP_BLACK = g_masterahsanyt_ESPColor(0.0, 0.0, 0.0, 1.0)
-local ESP_TEXT_CLEAR = g_masterahsanyt_ESPColor(0.0,0.0,0.0,0.0)
-local ESP_HEADER_BG = g_masterahsanyt_ESPColor(0.0, 0.0, 0.0, 0.78)
-local ESP_COUNTER_RED = g_masterahsanyt_ESPColor(1.0, 0.055, 0.105, 1.0)
-local ESP_COUNTER_RED_DARK = g_masterahsanyt_ESPColor(0.12, 0.008, 0.012, 1.0)
-local ESP_COUNTER_BLUE = g_masterahsanyt_ESPColor(0.18, 0.86, 0.36, 1.0)
-local ESP_COUNTER_BLUE_DARK = g_masterahsanyt_ESPColor(0.012, 0.06, 0.025, 1.0)
-local ESP_COUNTER_CENTER = g_masterahsanyt_ESPColor(0.075, 0.080, 0.095, 1.0)
+-- ESP color theme made by @UX_Official
+local ESP_REAL = g_UXOfficial_ESPColor(0.90, 0.14, 0.14, 0.98)
+local ESP_BOT  = g_UXOfficial_ESPColor(0.18, 0.86, 0.36, 0.98)
+local ESP_WHITE = g_UXOfficial_ESPColor(1.0, 1.0, 1.0, 1.0)
+local ESP_BLACK = g_UXOfficial_ESPColor(0.0, 0.0, 0.0, 1.0)
+local ESP_TEXT_CLEAR = g_UXOfficial_ESPColor(0.0,0.0,0.0,0.0)
+local ESP_HEADER_BG = g_UXOfficial_ESPColor(0.0, 0.0, 0.0, 0.78)
+local ESP_COUNTER_RED = g_UXOfficial_ESPColor(1.0, 0.055, 0.105, 1.0)
+local ESP_COUNTER_RED_DARK = g_UXOfficial_ESPColor(0.12, 0.008, 0.012, 1.0)
+local ESP_COUNTER_BLUE = g_UXOfficial_ESPColor(0.18, 0.86, 0.36, 1.0)
+local ESP_COUNTER_BLUE_DARK = g_UXOfficial_ESPColor(0.012, 0.06, 0.025, 1.0)
+local ESP_COUNTER_CENTER = g_UXOfficial_ESPColor(0.075, 0.080, 0.095, 1.0)
 
--- ESP gradient color made by @Masterpiece2025
-local function g_masterahsanyt_ESPScaleColor(color, factor, alphaMul)
-    if not color then return g_masterahsanyt_ESPColor(1, 1, 1, 1) end
+-- ESP gradient color made by @UX_Official
+local function g_UXOfficial_ESPScaleColor(color, factor, alphaMul)
+    if not color then return g_UXOfficial_ESPColor(1, 1, 1, 1) end
     local r = math.max(0.0, math.min(1.0, (tonumber(color.R) or 1.0) * (factor or 1.0)))
     local g = math.max(0.0, math.min(1.0, (tonumber(color.G) or 1.0) * (factor or 1.0)))
     local b = math.max(0.0, math.min(1.0, (tonumber(color.B) or 1.0) * (factor or 1.0)))
     local a = math.max(0.0, math.min(1.0, (tonumber(color.A) or 1.0) * (alphaMul or 1.0)))
-    return g_masterahsanyt_ESPColor(r, g, b, a)
+    return g_UXOfficial_ESPColor(r, g, b, a)
 end
 
-local ESP_REAL_DARK  = g_masterahsanyt_ESPScaleColor(ESP_REAL, 0.68, 1.0)
-local ESP_REAL_LIGHT = g_masterahsanyt_ESPScaleColor(ESP_REAL, 1.12, 0.82)
-local ESP_BOT_DARK   = g_masterahsanyt_ESPScaleColor(ESP_BOT, 0.68, 1.0)
-local ESP_BOT_LIGHT  = g_masterahsanyt_ESPScaleColor(ESP_BOT, 1.10, 0.82)
-local ESP_WHITE_SOFT = g_masterahsanyt_ESPColor(0.94, 0.94, 0.94, 0.98)
-local ESP_WHITE_GLOSS = g_masterahsanyt_ESPColor(1.0, 1.0, 1.0, 0.34)
+local ESP_REAL_DARK  = g_UXOfficial_ESPScaleColor(ESP_REAL, 0.68, 1.0)
+local ESP_REAL_LIGHT = g_UXOfficial_ESPScaleColor(ESP_REAL, 1.12, 0.82)
+local ESP_BOT_DARK   = g_UXOfficial_ESPScaleColor(ESP_BOT, 0.68, 1.0)
+local ESP_BOT_LIGHT  = g_UXOfficial_ESPScaleColor(ESP_BOT, 1.10, 0.82)
+local ESP_WHITE_SOFT = g_UXOfficial_ESPColor(0.94, 0.94, 0.94, 0.98)
+local ESP_WHITE_GLOSS = g_UXOfficial_ESPColor(1.0, 1.0, 1.0, 0.34)
 
-local g_masterahsanyt_ESPTheme
+local g_UXOfficial_ESPTheme
 do
 local ESP_REAL_THEME = {Key="REAL",Main=ESP_REAL,Light=ESP_REAL_LIGHT,
-    Text=g_masterahsanyt_ESPColor(1.0,0.86,0.84,1.0),
-    Background=g_masterahsanyt_ESPColor(0.05,0.005,0.005,0.97),
-    Empty=g_masterahsanyt_ESPColor(0.055,0.008,0.008,1.0)}
+    Text=g_UXOfficial_ESPColor(1.0,0.86,0.84,1.0),
+    Background=g_UXOfficial_ESPColor(0.05,0.005,0.005,0.97),
+    Empty=g_UXOfficial_ESPColor(0.055,0.008,0.008,1.0)}
 local ESP_BOT_THEME = {Key="BOT",Main=ESP_BOT,Light=ESP_BOT_LIGHT,
-    Text=g_masterahsanyt_ESPColor(0.82,1.0,0.87,1.0),
-    Background=g_masterahsanyt_ESPColor(0.005,0.05,0.015,0.97),
-    Empty=g_masterahsanyt_ESPColor(0.008,0.055,0.018,1.0)}
-g_masterahsanyt_ESPTheme=function(isBot)
+    Text=g_UXOfficial_ESPColor(0.82,1.0,0.87,1.0),
+    Background=g_UXOfficial_ESPColor(0.005,0.05,0.015,0.97),
+    Empty=g_UXOfficial_ESPColor(0.008,0.055,0.018,1.0)}
+g_UXOfficial_ESPTheme=function(isBot)
     return isBot and ESP_BOT_THEME or ESP_REAL_THEME
 end
 end
--- ESP object validation made by @Masterpiece2025
-local function g_masterahsanyt_ESPValid(obj)
+-- ESP object validation made by @UX_Official
+local function g_UXOfficial_ESPValid(obj)
     if not obj then return false end
     if not slua or not slua.isValid then return false end
     local ok, valid = pcall(slua.isValid, obj)
@@ -1817,8 +1776,8 @@ function ESPShared.VectorValues(v)
         and math.abs(x)<1e12 and math.abs(y)<1e12 and math.abs(z)<1e12 then return x,y,z end
 end
 
--- ESP timing made by @Masterpiece2025
-local function g_masterahsanyt_ESPNow()
+-- ESP timing made by @UX_Official
+local function g_UXOfficial_ESPNow()
     local t = nil
     pcall(function()
         local w = (slua and slua.getWorld and slua.getWorld()) or nil
@@ -1830,66 +1789,66 @@ local function g_masterahsanyt_ESPNow()
     if ESPShared.Finite(t) and t>=0 then return t end
     -- os.clock measures CPU time on some platforms, not elapsed frame time.
     -- If the engine clock is unavailable, advance by executed timer delays.
-    return ESPShared.SafeNumber(g_masterahsanyt_ShotESP.TimerClock,0.0,0.0,1e12)
+    return ESPShared.SafeNumber(g_UXOfficial_ShotESP.TimerClock,0.0,0.0,1e12)
 end
 
--- ESP world access made by @Masterpiece2025
-local function g_masterahsanyt_ESPWorld()
+-- ESP world access made by @UX_Official
+local function g_UXOfficial_ESPWorld()
     local w = nil
     pcall(function() if slua and slua.getWorld then w = slua.getWorld() end end)
     return w
 end
 
--- ESP player controller made by @Masterpiece2025
-local function g_masterahsanyt_ESPGetController()
+-- ESP player controller made by @UX_Official
+local function g_UXOfficial_ESPGetController()
     local pc = nil
     pcall(function()
         local GDP = ESPGameplayData
         if GDP and GDP.GetPlayerController then pc = GDP.GetPlayerController() end
     end)
-    if not g_masterahsanyt_ESPValid(pc) then
+    if not g_UXOfficial_ESPValid(pc) then
         pcall(function()
             if slua_GameFrontendHUD then pc = slua_GameFrontendHUD:GetPlayerController() end
         end)
     end
-    return g_masterahsanyt_ESPValid(pc) and pc or nil
+    return g_UXOfficial_ESPValid(pc) and pc or nil
 end
 
--- ESP local player made by @Masterpiece2025
-local function g_masterahsanyt_ESPGetLocalCharacter()
+-- ESP local player made by @UX_Official
+local function g_UXOfficial_ESPGetLocalCharacter()
     local c = nil
     pcall(function()
         local GDP = ESPGameplayData
         if GDP then
             if GDP.GetPlayerCharacter then c = GDP.GetPlayerCharacter() end
-            if not g_masterahsanyt_ESPValid(c) and GDP.GetLocalCharacter then c = GDP.GetLocalCharacter() end
+            if not g_UXOfficial_ESPValid(c) and GDP.GetLocalCharacter then c = GDP.GetLocalCharacter() end
         end
     end)
-    if not g_masterahsanyt_ESPValid(c) then
-        local pc = g_masterahsanyt_ESPGetController()
+    if not g_UXOfficial_ESPValid(c) then
+        local pc = g_UXOfficial_ESPGetController()
         pcall(function() if pc and pc.GetPawn then c = pc:GetPawn() end end)
     end
-    return g_masterahsanyt_ESPValid(c) and c or nil
+    return g_UXOfficial_ESPValid(c) and c or nil
 end
 
--- g_masterahsanyt_ESPGetPlayerState made by @Masterpiece2025
-local function g_masterahsanyt_ESPGetPlayerState(character)
-    if not g_masterahsanyt_ESPValid(character) then return nil end
+-- g_UXOfficial_ESPGetPlayerState made by @UX_Official
+local function g_UXOfficial_ESPGetPlayerState(character)
+    if not g_UXOfficial_ESPValid(character) then return nil end
     local ps = nil
     pcall(function()
         if character.GetPlayerStateSafety then ps = character:GetPlayerStateSafety() end
     end)
-    if not g_masterahsanyt_ESPValid(ps) then
+    if not g_UXOfficial_ESPValid(ps) then
         pcall(function() if character.GetPlayerState then ps = character:GetPlayerState() end end)
     end
-    if not g_masterahsanyt_ESPValid(ps) then
+    if not g_UXOfficial_ESPValid(ps) then
         pcall(function() ps = character.PlayerState end)
     end
-    return g_masterahsanyt_ESPValid(ps) and ps or nil
+    return g_UXOfficial_ESPValid(ps) and ps or nil
 end
 
--- g_masterahsanyt_ESPNormalizeName made by @Masterpiece2025
-local function g_masterahsanyt_ESPNormalizeName(value)
+-- g_UXOfficial_ESPNormalizeName made by @UX_Official
+local function g_UXOfficial_ESPNormalizeName(value)
     if value == nil or value == false then return nil end
     local ok, text = pcall(tostring, value)
     if not ok or not text then return nil end
@@ -1899,14 +1858,14 @@ local function g_masterahsanyt_ESPNormalizeName(value)
     return text
 end
 
--- ESP player name made by @Masterpiece2025
-local function g_masterahsanyt_ESPResolvePlayerName(character)
-    if not g_masterahsanyt_ESPValid(character) then return nil end
+-- ESP player name made by @UX_Official
+local function g_UXOfficial_ESPResolvePlayerName(character)
+    if not g_UXOfficial_ESPValid(character) then return nil end
     local name = nil
 
--- take made by @Masterpiece2025
+-- take made by @UX_Official
     local function take(value)
-        if not name then name = g_masterahsanyt_ESPNormalizeName(value) end
+        if not name then name = g_UXOfficial_ESPNormalizeName(value) end
     end
 
     pcall(function() if character.GetPlayerNameSafety then take(character:GetPlayerNameSafety()) end end)
@@ -1917,7 +1876,7 @@ local function g_masterahsanyt_ESPResolvePlayerName(character)
     pcall(function() if not name then take(character.BotName) end end)
 
     if not name then
-        local ps = g_masterahsanyt_ESPGetPlayerState(character)
+        local ps = g_UXOfficial_ESPGetPlayerState(character)
         if ps then
             pcall(function() if ps.GetPlayerName then take(ps:GetPlayerName()) end end)
             pcall(function() if not name then take(ps.PlayerName) end end)
@@ -1930,13 +1889,13 @@ local function g_masterahsanyt_ESPResolvePlayerName(character)
     return name
 end
 
--- g_masterahsanyt_ESPGetPlayerKey made by @Masterpiece2025
-local function g_masterahsanyt_ESPGetPlayerKey(character)
+-- g_UXOfficial_ESPGetPlayerKey made by @UX_Official
+local function g_UXOfficial_ESPGetPlayerKey(character)
     local key = nil
     pcall(function() if character.GetPlayerKey then key = character:GetPlayerKey() end end)
     if key == nil then pcall(function() key = character.PlayerKey end) end
     if key == nil then
-        local ps = g_masterahsanyt_ESPGetPlayerState(character)
+        local ps = g_UXOfficial_ESPGetPlayerState(character)
         if ps then pcall(function() key = ps.PlayerKey end) end
     end
     if key == nil or tostring(key) == "" or tostring(key) == "0" or tostring(key) == "-1" then
@@ -1945,14 +1904,14 @@ local function g_masterahsanyt_ESPGetPlayerKey(character)
     return tostring(key) .. "_" .. tostring(character)
 end
 
--- ESP team detection made by @Masterpiece2025
-local function g_masterahsanyt_ESPGetTeamID(character)
-    if not g_masterahsanyt_ESPValid(character) then return nil end
+-- ESP team detection made by @UX_Official
+local function g_UXOfficial_ESPGetTeamID(character)
+    if not g_UXOfficial_ESPValid(character) then return nil end
     local id = nil
     pcall(function() if character.GetTeamID then id = character:GetTeamID() end end)
     if id == nil then pcall(function() id = character.TeamID end) end
     if id == nil then
-        local ps = g_masterahsanyt_ESPGetPlayerState(character)
+        local ps = g_UXOfficial_ESPGetPlayerState(character)
         if ps then
             pcall(function() if ps.GetTeamID then id = ps:GetTeamID() end end)
             if id == nil then pcall(function() id = ps.TeamID end) end
@@ -1961,7 +1920,7 @@ local function g_masterahsanyt_ESPGetTeamID(character)
     return id
 end
 
--- ESP alive detection made by @Masterpiece2025
+-- ESP alive detection made by @UX_Official
 local ESPFinishedLastBreath,ESPDeadPawnState
 pcall(function() ESPFinishedLastBreath=import("ECharacterHealthStatus").FinishedLastBreath end)
 pcall(function() ESPDeadPawnState=EPawnState and EPawnState.Dead end)
@@ -1981,31 +1940,308 @@ local function ESPActorDeadFlag(actor,key)
     local value=ESPReadActorField(actor,key)
     return value==true or value==1
 end
-local function g_masterahsanyt_ESPIsAlive(character)
-    if not g_masterahsanyt_ESPValid(character) then return false end
+local function g_UXOfficial_ESPIsAlive(character)
+    if not g_UXOfficial_ESPValid(character) then return false,"invalid" end
     if ESPActorDeadFlag(character,"bDead") or ESPActorDeadFlag(character,"bIsDead")
-        or ESPActorDeadFlag(character,"bIsDeadFlag") then return false end
+        or ESPActorDeadFlag(character,"bIsDeadFlag") then return false,"dead" end
     if ESPFinishedLastBreath~=nil
-        and ESPReadActorField(character,"HealthStatus")==ESPFinishedLastBreath then return false end
-    if ESPDeadPawnState~=nil
-        and ESPReadActorMethod(character,"HasPawnState",ESPDeadPawnState)==true then return false end
-    if ESPReadActorMethod(character,"IsDead")==true then return false end
+        and ESPReadActorField(character,"HealthStatus")==ESPFinishedLastBreath then return false,"dead" end
+    if ESPDeadPawnState~=nil then
+        local state=ESPReadActorMethod(character,"HasPawnState",ESPDeadPawnState)
+        if state==true or state==1 then return false,"dead" end
+        state=ESPReadActorMethod(character,"HasState",ESPDeadPawnState)
+        if state==true or state==1 then return false,"dead" end
+    end
+    local dead=ESPReadActorMethod(character,"IsDead")
+    if dead==true or dead==1 then return false,"dead" end
+    -- Knocked characters remain eligible even when their normal HP is zero.
+    -- Terminal flags above always take precedence over the rescue state.
     local alive=ESPReadActorMethod(character,"IsAlive")
-    -- A native alive result retains knocked players; terminal death above wins.
-    if type(alive)=="boolean" then return alive end
+    if alive==true or alive==1 then return true,"alive" end
+    local knocked=ESPReadActorMethod(character,"IsNearDeath")
+    if knocked==true or knocked==1 then return true,"knocked" end
+    if alive==false or alive==0 then return false,"dead" end
     local hp=ESPReadActorField(character,"Health")
-    if type(hp)~="number" then hp=ESPReadActorField(character,"HP") end
-    if type(hp)~="number" then hp=ESPReadActorMethod(character,"GetHealth") end
-    if type(hp)=="number" then return hp==hp and hp>0 end
-    return true
+    if not ESPShared.Finite(hp) then hp=ESPReadActorField(character,"HP") end
+    if not ESPShared.Finite(hp) then hp=ESPReadActorMethod(character,"GetHealth") end
+    if ESPShared.Finite(hp) then return hp>0,hp>0 and "alive" or "unknown" end
+    -- Missing/failed replication is not positive evidence of life.
+    return false,"unknown"
+end
+
+-- Event-driven V1/V2 visibility. The original shared life evaluator and Wall
+-- renderer are deliberately untouched. 1=knocked, 2=confirmed dead, 3=exit pending.
+ESPShared.Events={Records=setmetatable({}, {__mode="k"}),Clearers={}}
+_G.LunarESPEvents=ESPShared.Events
+do
+    local E=ESPShared.Events
+    function E.WorldChanged(world)
+        if world==nil then return end
+        if E.World~=nil and E.World~=world then
+            if E.UnbindAll then E.UnbindAll() end
+            E.Records=setmetatable({}, {__mode="k"})
+        end
+        E.World=world
+    end
+
+    local function eventActor(self)
+        if not Client then return nil end
+        -- Only queried on a native event, never by a new poll or timer. This
+        -- prevents a first HUD update from discarding a new-world death event.
+        E.WorldChanged(g_UXOfficial_ESPWorld())
+        return self and self.Object
+    end
+
+    function E.Clear(actor)
+        for _,clear in ipairs(E.Clearers) do pcall(clear,actor) end
+    end
+
+    function E.Spawn(self)
+        local actor=eventActor(self)
+        if actor~=nil then E.Records[actor]=nil end
+    end
+
+    function E.Death(self)
+        local actor=eventActor(self)
+        if actor==nil then return end
+        if E.Records[actor]~=2 then
+            E.Records[actor]=2
+            E.Clear(actor)
+        end
+    end
+
+    function E.NearDeath(self,isNearDeath)
+        local actor=eventActor(self)
+        if actor==nil or E.Records[actor]==2 then return end
+        local status=ESPReadActorField(actor,"HealthStatus")
+        if ESPFinishedLastBreath~=nil and status==ESPFinishedLastBreath then
+            E.Records[actor]=2
+            E.Clear(actor)
+        elseif isNearDeath==true or isNearDeath==1 then
+            if E.Records[actor]~=1 then
+                E.Records[actor]=1
+                E.Clear(actor)
+            end
+        elseif isNearDeath==false or isNearDeath==0 then
+            -- False can also accompany death. Do not equate it with rescue;
+            -- require the original life result in the existing ESP pass too.
+            if E.Records[actor]==1 then
+                E.Records[actor]=3
+                E.Clear(actor)
+            end
+        end
+    end
+
+    function E.Counted(actor)
+        -- Keep the original counter's knocked-player behavior; only confirmed
+        -- death adds an exclusion. Never change Frame.Entries[actor].Alive.
+        return E.Records[actor]~=2
+    end
+
+    function E.Visible(actor,snapshot)
+        local state=E.Records[actor]
+        if state==2 or state==1 then return false end
+        if state==3 then
+            if not snapshot or not snapshot.Alive or snapshot.LifeState=="knocked" then return false end
+            -- Preserve the original map-specific IsAlive/GetHealth priority.
+            -- A stale zero HP field must not permanently hide a rescued pawn.
+            -- Only a confirmed death event/status can set state 2.
+            E.Records[actor]=nil
+        end
+        return snapshot and snapshot.Alive and snapshot.LifeState~="knocked"
+    end
+
+    function E.Project(pc,actor,state)
+        local snapshot=ESPShared.GetFrameRecord(actor)
+        if not E.Visible(actor,snapshot) then return nil,nil,false,"life" end
+        local head,feet,onScreen,reason=ESPShared.ProjectActor(pc,actor,state)
+        -- A native call can dispatch a lifecycle event during projection.
+        if not E.Visible(actor,snapshot) then return nil,nil,false,"life" end
+        return head,feet,onScreen,reason
+    end
+
+    function E.ClearIn(state,prune,actor)
+        -- Reuse the existing pooled-widget cleanup. All keys except this
+        -- actor's are kept, including actors beyond the display budget.
+        for _,item in ipairs(state.Enemies) do
+            if item.Character==actor then
+                local key=item.Key
+                local keep=setmetatable({[key]=false},{__index=function() return true end})
+                state.Active[key]=nil
+                state.Alive[key]=nil
+                if state.LastProjected then state.LastProjected[key]=nil end
+                prune(keep,keep)
+            end
+        end
+    end
+
+    -- Independent SLua multicast listeners. No CharacterBase method is changed.
+    -- Add(function) returns an integer handle; Remove(handle) removes that
+    -- listener only. See Tencent/sluaunreal LuaDelegate.cpp, LuaMultiDelegate.
+    -- Insert this chunk inside the existing ESPShared.Events do/end block,
+    -- replacing only the three BRPlayerCharacterBase handler overrides.
+    local oldObserver=_G.__LunarESPEventObserver
+    if oldObserver and oldObserver~=E and type(oldObserver.UnbindAll)=="function" then
+        pcall(oldObserver.UnbindAll)
+    end
+    _G.__LunarESPEventObserver=E
+    E.Bindings={}
+    E.BindingCount=0
+    E.BindingLimit=512
+    E.ObserverDiagnostics={Bound=0,Unsupported=0,AddErrors=0,RemoveErrors=0}
+    local observerGeneration=1
+    local dispatchDepth=0
+    local pendingAll=false
+    local pendingActors={}
+
+    local function observerMember(object,key)
+        if object==nil then return nil end
+        local ok,value=pcall(function() return object[key] end)
+        if ok then return value end
+    end
+    local function observerValid(actor)
+        if actor==nil then return false end
+        if not slua or type(slua.isValid)~="function" then return false end
+        local ok,yes=pcall(slua.isValid,actor)
+        return ok and yes==true
+    end
+    local function removeBinding(actor,row)
+        if E.Bindings[actor]~=row then return end
+        E.Bindings[actor]=nil
+        E.BindingCount=math.max(0,E.BindingCount-1)
+        row.Active=false
+        local tracked=_G.g_UXOfficial_TrackedCharacters
+        local key=tostring(actor)
+        if tracked and tracked[key]==actor then tracked[key]=nil end
+        row.Actor[1]=nil
+        for _,owned in ipairs(row.Handles) do
+            local remove=observerMember(owned.Delegate,"Remove")
+            if type(remove)=="function" then
+                local ok=pcall(remove,owned.Delegate,owned.Handle)
+                if not ok then E.ObserverDiagnostics.RemoveErrors=E.ObserverDiagnostics.RemoveErrors+1 end
+            end
+        end
+        row.Handles={}
+    end
+    local function flushObserverCleanup()
+        if dispatchDepth~=0 then return end
+        if pendingAll then
+            pendingAll=false
+            for actor,row in pairs(E.Bindings) do removeBinding(actor,row) end
+            pendingActors={}
+        else
+            for actor in pairs(pendingActors) do
+                pendingActors[actor]=nil
+                local row=E.Bindings[actor]
+                if row then removeBinding(actor,row) end
+            end
+        end
+    end
+    function E.UnbindAll()
+        -- Removing a Lua delegate during its native multicast dispatch is
+        -- unsafe in SLua. Invalidate now; flush on the next existing ESP pass.
+        observerGeneration=observerGeneration+1
+        pendingAll=true
+        for _,row in pairs(E.Bindings) do row.Active=false end
+        flushObserverCleanup()
+    end
+    function E.Unobserve(actor)
+        local row=E.Bindings[actor]
+        if not row then return end
+        row.Active=false
+        if dispatchDepth~=0 then pendingActors[actor]=true
+        else removeBinding(actor,row) end
+    end
+    local eventSpecs={
+        {Name="IsEnterNearDeathDelegate",Handler="NearDeath"},
+        {Name="OnDeathDelegate",Handler="Death"},
+        {Name="OnPawnRespawnDelegate",Handler="Spawn"}
+    }
+    function E.Observe(actor)
+        if not Client or actor==nil then return false end
+        if pendingAll or next(pendingActors)~=nil then flushObserverCleanup() end
+        local row=E.Bindings[actor]
+        if row then return row.Bound end
+        if not observerValid(actor) then return false end
+        -- A hard bound limits listener retention even if enumeration fails.
+        -- Unsupported actors still use the original live-state fallback.
+        if E.BindingCount>=E.BindingLimit then return false end
+        row={Active=true,Generation=observerGeneration,
+            Actor=setmetatable({actor},{__mode="v"}),Handles={},Bound=false}
+        E.Bindings[actor]=row
+        E.BindingCount=E.BindingCount+1
+        -- Native class lifecycle stays untouched. Existing pawn discovery
+        -- supplies tracking/maintenance, and native respawn delegates clear ESP.
+        _G.g_UXOfficial_TrackedCharacters=_G.g_UXOfficial_TrackedCharacters or {}
+        _G.g_UXOfficial_TrackedCharacters[tostring(actor)]=actor
+        if g_UXOfficial_StartSettingsMaintenance then
+            pcall(g_UXOfficial_StartSettingsMaintenance,actor)
+        end
+        if not _G._BYPASS_DONE and type(_G._BYPASS_Execute)=="function" then
+            pcall(_G._BYPASS_Execute)
+        end
+        for _,spec in ipairs(eventSpecs) do
+            local delegate=observerMember(actor,spec.Name)
+            local add=observerMember(delegate,"Add")
+            local remove=observerMember(delegate,"Remove")
+            if type(add)=="function" and type(remove)=="function" then
+                local handler=spec.Handler
+                local function observed(...)
+                    local current=row.Actor[1]
+                    if not row.Active or row.Generation~=observerGeneration
+                        or _G.LunarESPEvents~=E or not observerValid(current) then return end
+                    dispatchDepth=dispatchDepth+1
+                    -- The existing state machine accepts self.Object. This
+                    -- transient wrapper is never installed on a native class.
+                    pcall(E[handler],{Object=current},...)
+                    dispatchDepth=dispatchDepth-1
+                    -- Cleanup is intentionally deferred until Observe/Sync.
+                end
+                local ok,handle=pcall(add,delegate,observed)
+                if ok and type(handle)=="number" and handle>0 then
+                    row.Handles[#row.Handles+1]={Delegate=delegate,Handle=handle}
+                    row.Bound=true
+                    E.ObserverDiagnostics.Bound=E.ObserverDiagnostics.Bound+1
+                else
+                    E.ObserverDiagnostics.AddErrors=E.ObserverDiagnostics.AddErrors+1
+                end
+            else
+                E.ObserverDiagnostics.Unsupported=E.ObserverDiagnostics.Unsupported+1
+            end
+        end
+        return row.Bound
+    end
+    function E.SyncObservedPawns(pawns)
+        -- Called with the already-enumerated GetAllPlayerPawns result, never
+        -- obtains a second actor list and never schedules another timer.
+        flushObserverCleanup()
+        for actor,row in pairs(E.Bindings) do
+            -- Enumeration can temporarily omit a still-valid pawn. Keep its
+            -- existing lifecycle listeners and death record so stale HP on
+            -- return cannot resurrect ESP, and a real respawn while omitted
+            -- can still release the record. Native invalidation/world reset
+            -- removes these bounded listeners; no new poll or timer is added.
+            if not observerValid(actor) then
+                E.Unobserve(actor)
+                E.Records[actor]=nil
+            end
+        end
+        -- Native arrays are also observed by the existing GetFrameRecord
+        -- pass. Even an unavailable/non-table list must release invalid rows.
+        if type(pawns)~="table" then return end
+        for _,actor in pairs(pawns) do
+            if actor~=nil then E.Observe(actor) end
+        end
+    end
+
 end
 
 -- Bot cache uses the same actor/player key as pruning, with replication retries.
-local function g_masterahsanyt_ESPIsBot(character, key, providedCache, providedNow)
-    if not g_masterahsanyt_ESPValid(character) then return false end
-    key = key or g_masterahsanyt_ESPGetPlayerKey(character)
-    local cache = providedCache or g_masterahsanyt_ShotESP._BotCache
-    local now = providedNow or g_masterahsanyt_ShotESP.Now
+local function g_UXOfficial_ESPIsBot(character, key, providedCache, providedNow)
+    if not g_UXOfficial_ESPValid(character) then return false end
+    key = key or g_UXOfficial_ESPGetPlayerKey(character)
+    local cache = providedCache or g_UXOfficial_ShotESP._BotCache
+    local now = providedNow or g_UXOfficial_ShotESP.Now
     local entry = cache[key]
     if entry and now >= entry.Clock and now - entry.Clock < 2.0 then return entry.Value end
     local result = nil
@@ -2018,7 +2254,7 @@ local function g_masterahsanyt_ESPIsBot(character, key, providedCache, providedN
     if result == nil then pcall(function() take(character.bIsAI) end) end
     if result == nil then pcall(function() if character.IsBot then take(character:IsBot()) end end) end
     if result == nil then
-        local ps = g_masterahsanyt_ESPGetPlayerState(character)
+        local ps = g_UXOfficial_ESPGetPlayerState(character)
         if ps then
             pcall(function() take(ps.bIsABot) end)
             pcall(function() take(ps.bIsBot) end)
@@ -2031,10 +2267,10 @@ local function g_masterahsanyt_ESPIsBot(character, key, providedCache, providedN
     return result == true
 end
 
--- ESP actor position made by @Masterpiece2025
-local function g_masterahsanyt_ESPActorLocation(character)
+-- ESP actor position made by @UX_Official
+local function g_UXOfficial_ESPActorLocation(character)
     local loc = nil
-    if not g_masterahsanyt_ESPValid(character) then return nil end
+    if not g_UXOfficial_ESPValid(character) then return nil end
     pcall(function()
         if character.K2_GetActorLocation then loc = character:K2_GetActorLocation()
         elseif Game and Game.GetActorLocation then loc = Game:GetActorLocation(character) end
@@ -2042,8 +2278,8 @@ local function g_masterahsanyt_ESPActorLocation(character)
     return loc
 end
 
--- ESP distance calculation made by @Masterpiece2025
-local function g_masterahsanyt_ESPDistanceMeters(a,b)
+-- ESP distance calculation made by @UX_Official
+local function g_UXOfficial_ESPDistanceMeters(a,b)
     local ax,ay,az=ESPShared.VectorValues(a)
     local bx,by,bz=ESPShared.VectorValues(b)
     if not ax or not bx then return math.huge end
@@ -2072,7 +2308,7 @@ function ESPShared.Frame.Finish()
         if #frame.TransformPool<4 then frame.TransformPool[#frame.TransformPool+1]=value end
     end
     frame.DistanceOrigin=nil;frame.OriginX=nil;frame.OriginY=nil;frame.OriginZ=nil
-    frame.Pawns=nil;frame.Active=false
+    frame.Pawns=nil;frame.Active=false;frame.V1CanvasChecked=false
 end
 function ESPShared.Frame.Begin(now)
     ESPShared.Frame.Finish()
@@ -2082,11 +2318,12 @@ function ESPShared.GetFrameRecord(actor)
     local frame=ESPShared.Frame
     local entry=frame.Active and frame.Entries[actor]
     if entry then return entry end
+    if ESPShared.Events.Observe then ESPShared.Events.Observe(actor) end
     entry=frame.Active and table.remove(frame.Pool) or nil
     if not entry then entry={} end
-    entry.Alive=g_masterahsanyt_ESPIsAlive(actor)
+    entry.Alive,entry.LifeState=g_UXOfficial_ESPIsAlive(actor)
     entry.Projected=false;entry.OnScreen=false;entry.HasHead=false;entry.HasFeet=false
-    entry.Location=entry.Alive and g_masterahsanyt_ESPActorLocation(actor) or nil
+    entry.Location=entry.Alive and g_UXOfficial_ESPActorLocation(actor) or nil
     entry.LocationX,entry.LocationY,entry.LocationZ=ESPShared.VectorValues(entry.Location)
     if not entry.LocationX then entry.Location=nil end
     if frame.Active and actor~=nil then frame.Entries[actor]=entry end
@@ -2096,7 +2333,23 @@ function ESPShared.GetFramePawns()
     if ESPShared.Frame.Active and ESPShared.Frame.Pawns then return ESPShared.Frame.Pawns end
     local pawns
     pcall(function() if Game and Game.GetAllPlayerPawns then pawns=Game:GetAllPlayerPawns() end end)
+    -- The native CharacterBase already maintains this public registry.
+    -- Read it only when the engine pawn getter is unavailable; no native
+    -- AddCharacter/RemoveCharacter or lifecycle method is replaced.
+    if not pawns and GameplayData then
+        if type(GameplayData.GetAllPlayerCharacters)=="function" then
+            pcall(function()pawns=GameplayData.GetAllPlayerCharacters()end)
+        end
+        if not pawns and type(GameplayData.GetAllCharacters)=="function" then
+            pcall(function()pawns=GameplayData.GetAllCharacters()end)
+        end
+    end
     if ESPShared.Frame.Active then ESPShared.Frame.Pawns=pawns end
+    local E=ESPShared.Events
+    local now=ESPShared.Frame.Active and ESPShared.Frame.Now or g_UXOfficial_ESPNow()
+    if E.SyncObservedPawns and (not E.SyncDue or now>=E.SyncDue or now<(E.SyncClock or now)) then
+        E.SyncObservedPawns(pawns);E.SyncDue=now+1;E.SyncClock=now
+    end
     return pawns
 end
 function ESPShared.DistanceSquaredFrom(entry,origin)
@@ -2143,9 +2396,9 @@ function ESPShared.ProjectionControllerValid(pc)
     if frame.Active then
         local cached=frame.Controllers[pc]
         if cached~=nil then return cached end
-        local valid=g_masterahsanyt_ESPValid(pc);frame.Controllers[pc]=valid;return valid
+        local valid=g_UXOfficial_ESPValid(pc);frame.Controllers[pc]=valid;return valid
     end
-    return g_masterahsanyt_ESPValid(pc)
+    return g_UXOfficial_ESPValid(pc)
 end
 function ESPShared.CanvasTransform(state)
     local frame=ESPShared.Frame
@@ -2167,12 +2420,12 @@ function ESPShared.AssignProbeVector(vector,x,y,z)
 end
 function ESPShared.UpdateProbeVector(vector,x,y,z)
     if vector and pcall(ESPShared.AssignProbeVector,vector,x,y,z) then return vector end
-    return g_masterahsanyt_ESPV3(x,y,z)
+    return g_UXOfficial_ESPV3(x,y,z)
 end
 
 -- Validate all cached candidates before display caps. Reuse the list and alive
 -- map, so dead/out-of-range actors are pruned on the next scheduled HUD update.
-local function g_masterahsanyt_ESPFilterEnemies(list, myLocation, maxRange, alive)
+local function g_UXOfficial_ESPFilterEnemies(list, myLocation, maxRange, alive)
     for key in pairs(alive) do alive[key]=nil end
     local count,kept,realCount,botCount=#list,0,0,0
     maxRange=tonumber(maxRange) or 450.0
@@ -2181,7 +2434,7 @@ local function g_masterahsanyt_ESPFilterEnemies(list, myLocation, maxRange, aliv
         local item=list[i]
         local character=item and item.Character
         local snapshot=item and item.Key and ESPShared.GetFrameRecord(character)
-        if snapshot and snapshot.Alive then
+        if snapshot and snapshot.Alive and ESPShared.Events.Counted(character) then
             local location=snapshot.Location
             local distance=ESPShared.DistanceMetersFrom(snapshot,myLocation)
             if distance<=maxRange then
@@ -2195,9 +2448,9 @@ local function g_masterahsanyt_ESPFilterEnemies(list, myLocation, maxRange, aliv
     return realCount,botCount
 end
 
--- ESP character vertical bounds made by @Masterpiece2025
-local function g_masterahsanyt_ESPGetCharacterVerticalBounds(character,cachedLocation)
-    if not g_masterahsanyt_ESPValid(character) then return nil, nil end
+-- ESP character vertical bounds made by @UX_Official
+local function g_UXOfficial_ESPGetCharacterVerticalBounds(character,cachedLocation)
+    if not g_UXOfficial_ESPValid(character) then return nil, nil end
 
     local center, halfHeight = nil, nil
     local capsule = nil
@@ -2210,7 +2463,7 @@ local function g_masterahsanyt_ESPGetCharacterVerticalBounds(character,cachedLoc
         end
     end)
 
-    if capsule and g_masterahsanyt_ESPValid(capsule) then
+    if capsule and g_UXOfficial_ESPValid(capsule) then
         pcall(function()
             if capsule.K2_GetComponentLocation then
                 center = capsule:K2_GetComponentLocation()
@@ -2262,18 +2515,18 @@ local function g_masterahsanyt_ESPGetCharacterVerticalBounds(character,cachedLoc
     return center, halfHeight, cx, cy, cz
 end
 
--- ESP head and feet position made by @Masterpiece2025
-local function g_masterahsanyt_ESPGetCharacterBoxLocs(character,cachedLocation)
-    local center, halfHeight, x, y, z = g_masterahsanyt_ESPGetCharacterVerticalBounds(character,cachedLocation)
+-- ESP head and feet position made by @UX_Official
+local function g_UXOfficial_ESPGetCharacterBoxLocs(character,cachedLocation)
+    local center, halfHeight, x, y, z = g_UXOfficial_ESPGetCharacterVerticalBounds(character,cachedLocation)
     if not x or not halfHeight then return nil,nil end
 
-    local headLoc = g_masterahsanyt_ESPV3(
+    local headLoc = g_UXOfficial_ESPV3(
         x,
         y,
         z + halfHeight
     )
 
-    local feetLoc = g_masterahsanyt_ESPV3(
+    local feetLoc = g_UXOfficial_ESPV3(
         x,
         y,
         z - halfHeight
@@ -2282,9 +2535,9 @@ local function g_masterahsanyt_ESPGetCharacterBoxLocs(character,cachedLocation)
     return headLoc, feetLoc, center
 end
 
--- ESP head position made by @Masterpiece2025
+-- ESP head position made by @UX_Official
 
--- ESP feet position made by @Masterpiece2025
+-- ESP feet position made by @UX_Official
 
 -- Bounded inactive HUD widgets. Records retain native widget/slot structure,
 -- never an enemy key, actor, name, delegate, bone mesh or controller. Collapsed
@@ -2295,17 +2548,22 @@ local shapes={
     Line={Fields={"Widget","Slot","PosVec","SizeVec","VectorReuseDisabled"},Check={"Widget","Slot"},Limit=256},
     NameV2={Fields={"Widget","Text","DistanceText","TextSlot","DistanceSlot","Slot"},
         Check={"Widget","Text","DistanceText","TextSlot","DistanceSlot","Slot"},Limit=16},
+    NameV1={Fields={"Widget","BottomLine","HealthBg","HealthFill","Text","DistanceText",
+        "LineSlot","HealthBgSlot","HealthFillSlot","TextSlot","DistanceSlot","Slot","Groups"},
+        Check={"Widget","BottomLine","HealthBg","HealthFill","Text","DistanceText",
+        "LineSlot","HealthBgSlot","HealthFillSlot","TextSlot","DistanceSlot","Slot"},Limit=16},
     Decor={Fields={"Widget","Slot","Groups"},Check={"Widget","Slot"},Limit=8},
     Header={Fields={"Widget","Slot","Groups"},Check={"Widget","Slot"},Limit=8},
 }
-local function remove(widget)
-    if widget then pcall(function() widget:RemoveFromParent() end) end
+local function remove(widget,pool)
+    if pool and pool.Remove then pool.Remove(widget)
+    elseif widget then pcall(function() widget:RemoveFromParent() end) end
 end
 local function weight(data)
-    local count=1
+    local count=data.Text and (data.BottomLine and 6 or 3) or 1
     if data.Groups then
         for _,group in pairs(data.Groups) do count=count+#group end
-    elseif data.Text then count=data.BottomLine and 6 or 3 end
+    end
     return count
 end
 local function resetGroups(groups)
@@ -2325,10 +2583,11 @@ function ESPWidgetPool.New(capacity)
         Reused=0,Released=0,Created=0,Discarded=0}
 end
 ESPWidgetPool.V2=ESPWidgetPool.New(1024)
+ESPWidgetPool.V1=ESPWidgetPool.New(256)
 function ESPWidgetPool.Flush(pool)
     for kind,bin in pairs(pool.Bins) do
         for i=#bin,1,-1 do
-            local item=bin[i];bin[i]=nil;remove(item.Widget)
+            local item=bin[i];bin[i]=nil;remove(item.Widget,pool)
             for key in pairs(item) do item[key]=nil end
         end
         pool.Bins[kind]=nil
@@ -2345,7 +2604,7 @@ function ESPWidgetPool.Release(data)
     if data.PoolReleased then return true end
     local pool,kind,canvas=data.PoolOwner,data.PoolKind,data.PoolCanvas
     if not pool or not pool.Enabled or pool.Canvas~=canvas or data.Broken
-        or not g_masterahsanyt_ESPValid(data.Widget) then return false end
+        or not g_UXOfficial_ESPValid(data.Widget) then return false end
     local shape=shapes[kind]
     if not shape then return false end
     local bin=pool.Bins[kind]
@@ -2386,12 +2645,12 @@ function ESPWidgetPool.Take(pool,kind,canvas)
         local item=bin[#bin];bin[#bin]=nil;pool.Weight=pool.Weight-item.Weight
         local valid=true
         for _,field in ipairs(shape.Check) do
-            if not g_masterahsanyt_ESPValid(item[field]) then valid=false;break end
+            if not g_UXOfficial_ESPValid(item[field]) then valid=false;break end
         end
         if valid and item.Groups then
             for _,group in pairs(item.Groups) do
                 for _,piece in ipairs(group) do
-                    if not g_masterahsanyt_ESPValid(piece.Widget) or not g_masterahsanyt_ESPValid(piece.Slot) then
+                    if not g_UXOfficial_ESPValid(piece.Widget) or not g_UXOfficial_ESPValid(piece.Slot) then
                         valid=false;break
                     end
                 end
@@ -2411,115 +2670,74 @@ function ESPWidgetPool.Take(pool,kind,canvas)
             pool.Reused=pool.Reused+1
             return data
         end
-        remove(item.Widget);pool.Discarded=pool.Discarded+1
+        remove(item.Widget,pool);pool.Discarded=pool.Discarded+1
         for key in pairs(item) do item[key]=nil end
     end
     return nil
 end
 end
 
--- ESP widget destroy made by @Masterpiece2025
-local function g_masterahsanyt_ESPDestroyWidgetData(data)
+-- ESP widget destroy made by @UX_Official
+local function g_UXOfficial_ESPDestroyWidgetData(data)
     if not data then return end
     if ESPWidgetPool.Release(data) then return end
     for _, field in ipairs({"Widget", "Container", "Text", "DistanceText"}) do
         local widget=data[field]
-        if g_masterahsanyt_ESPValid(widget) then
+        if g_UXOfficial_ESPValid(widget) then
             pcall(function() widget:RemoveFromParent() end)
         end
     end
 end
 
--- ESP widget cleanup made by @Masterpiece2025
-local function g_masterahsanyt_ESPResetWidgets()
-    ESPWidgetPool.V2.Enabled=false
-    for _, data in pairs(g_masterahsanyt_ShotESP.Lines) do g_masterahsanyt_ESPDestroyWidgetData(data) end
-    for _, data in pairs(g_masterahsanyt_ShotESP.Names) do g_masterahsanyt_ESPDestroyWidgetData(data) end
-    for _, group in pairs(g_masterahsanyt_ShotESP.Boxes) do for _,data in ipairs(group) do g_masterahsanyt_ESPDestroyWidgetData(data) end end
-    for _, group in pairs(g_masterahsanyt_ShotESP.HealthBars) do for _,data in ipairs(group) do g_masterahsanyt_ESPDestroyWidgetData(data) end end
-    for _, group in pairs(g_masterahsanyt_ShotESP.Skeletons) do for _,data in ipairs(group) do g_masterahsanyt_ESPDestroyWidgetData(data) end end
-    for _, group in pairs(g_masterahsanyt_ShotESP.Headers) do for _,data in ipairs(group) do g_masterahsanyt_ESPDestroyWidgetData(data) end end
-    for _, group in pairs(g_masterahsanyt_ShotESP.Footers) do for _,data in ipairs(group) do g_masterahsanyt_ESPDestroyWidgetData(data) end end
-    g_masterahsanyt_ShotESP.Lines = {}
-    g_masterahsanyt_ShotESP.Names = {}
-    g_masterahsanyt_ShotESP.Boxes = {}
-    g_masterahsanyt_ShotESP.HealthBars = {}
-    g_masterahsanyt_ShotESP.Skeletons = {}
-    for _, data in pairs(g_masterahsanyt_ShotESP.HeaderRoots) do g_masterahsanyt_ESPDestroyWidgetData(data) end
-    g_masterahsanyt_ShotESP.HeaderRoots = {}
-    g_masterahsanyt_ShotESP.Headers = {}
-    g_masterahsanyt_ShotESP.Footers = {}
-    g_masterahsanyt_ShotESP.BuildStage = {}
-    g_masterahsanyt_ShotESP.BoneNameCache = {}
-    for _,data in pairs(g_masterahsanyt_ShotESP.Decorations) do g_masterahsanyt_ESPDestroyWidgetData(data) end
-    g_masterahsanyt_ShotESP.Decorations = {}
-    if g_masterahsanyt_ShotESP.Counter then g_masterahsanyt_ESPDestroyWidgetData(g_masterahsanyt_ShotESP.Counter) end
-    g_masterahsanyt_ShotESP.Counter = nil
-    g_masterahsanyt_ShotESP.Canvas = nil
-    g_masterahsanyt_ShotESP.RootUI = nil
-    g_masterahsanyt_ShotESP.Enemies = {}
-    g_masterahsanyt_ShotESP.Active = {}
-    g_masterahsanyt_ShotESP.Alive = {}
-    g_masterahsanyt_ShotESP.BoneMeshes = {}
-    g_masterahsanyt_ShotESP.BonePoints = {}
-    g_masterahsanyt_ShotESP.TemplateFont = nil
-    g_masterahsanyt_ShotESP.TemplateFontObject = nil
-    g_masterahsanyt_ShotESP.TemplateTypeface = nil
-    g_masterahsanyt_ShotESP.TemplateColorAndOpacity = nil
-    g_masterahsanyt_ShotESP.ViewportW, g_masterahsanyt_ShotESP.ViewportH = nil, nil
-    g_masterahsanyt_ShotESP.RawViewportW, g_masterahsanyt_ShotESP.RawViewportH = nil, nil
-    g_masterahsanyt_ShotESP.TracerOrigin = nil
-    g_masterahsanyt_ShotESP.LastScanClock = -999.0
-    g_masterahsanyt_ShotESP.LastTransformClock = -999.0
-    g_masterahsanyt_ShotESP.LastController = nil
-    g_masterahsanyt_ShotESP.LastPawn = nil
-    g_masterahsanyt_ShotESP._BotCache = {}
-    g_masterahsanyt_ShotESP.RealCount = 0
-    g_masterahsanyt_ShotESP.BotCount = 0
+-- ESP widget cleanup made by @UX_Official
+local function g_UXOfficial_ESPResetWidgets()
+    -- Shared text-style/canvas cache; the ESP V2 renderer has been removed.
+    local state=g_UXOfficial_ShotESP
+    state.Canvas=nil;state.RootUI=nil;state.TemplateFont=nil
+    state.TemplateFontObject=nil;state.TemplateTypeface=nil;state.TemplateColorAndOpacity=nil
     ESPWidgetPool.Flush(ESPWidgetPool.V2)
-    ESPWidgetPool.V2.Enabled=true
 end
 
--- ESP HUD canvas made by @Masterpiece2025
-local function g_masterahsanyt_ESPGetCanvas()
-    if g_masterahsanyt_ESPValid(g_masterahsanyt_ShotESP.Canvas) then return g_masterahsanyt_ShotESP.Canvas end
+-- ESP HUD canvas made by @UX_Official
+local function g_UXOfficial_ESPGetCanvas()
+    if g_UXOfficial_ESPValid(g_UXOfficial_ShotESP.Canvas) then return g_UXOfficial_ShotESP.Canvas end
     local root = nil
     pcall(function()
         local InGameUITools = require("GameLua.Mod.BaseMod.Common.UI.InGameUITools")
         if InGameUITools and InGameUITools.GetMainControlBaseUI then root = InGameUITools.GetMainControlBaseUI() end
     end)
-    if not g_masterahsanyt_ESPValid(root) then return nil end
-    g_masterahsanyt_ShotESP.RootUI = root
+    if not g_UXOfficial_ESPValid(root) then return nil end
+    g_UXOfficial_ShotESP.RootUI = root
     local canvas = nil
     pcall(function()
-        if g_masterahsanyt_ESPValid(root.CanvasPanel_0) then canvas = root.CanvasPanel_0
-        elseif g_masterahsanyt_ESPValid(root.CanvasPanel_42) then canvas = root.CanvasPanel_42 end
+        if g_UXOfficial_ESPValid(root.CanvasPanel_0) then canvas = root.CanvasPanel_0
+        elseif g_UXOfficial_ESPValid(root.CanvasPanel_42) then canvas = root.CanvasPanel_42 end
     end)
-    if g_masterahsanyt_ESPValid(canvas) then g_masterahsanyt_ShotESP.Canvas = canvas return canvas end
+    if g_UXOfficial_ESPValid(canvas) then g_UXOfficial_ShotESP.Canvas = canvas return canvas end
     return nil
 end
 
 -- Discover a valid FontObject from existing HUD TextBlocks so dynamic TextBlocks always render glyphs
-local function g_masterahsanyt_ESPGetTemplateTextStyle()
-    if g_masterahsanyt_ESPValid(g_masterahsanyt_ShotESP.TemplateFontObject) then
-        return g_masterahsanyt_ShotESP.TemplateFont
+local function g_UXOfficial_ESPGetTemplateTextStyle()
+    if g_UXOfficial_ESPValid(g_UXOfficial_ShotESP.TemplateFontObject) then
+        return g_UXOfficial_ShotESP.TemplateFont
     end
 
     local visited = 0
     local function scanWidget(w, depth)
         if not w or depth > 6 or visited > 250 then return false end
-        if not g_masterahsanyt_ESPValid(w) then return false end
+        if not g_UXOfficial_ESPValid(w) then return false end
         visited = visited + 1
 
         local found = false
         pcall(function()
             if w.SetText and w.SetFont and w.Font then
                 local f = w.Font
-                if f and g_masterahsanyt_ESPValid(f.FontObject) then
-                    g_masterahsanyt_ShotESP.TemplateFont = f
-                    g_masterahsanyt_ShotESP.TemplateFontObject = f.FontObject
-                    pcall(function() g_masterahsanyt_ShotESP.TemplateTypeface = f.TypefaceFontName end)
-                    pcall(function() g_masterahsanyt_ShotESP.TemplateColorAndOpacity = w.ColorAndOpacity end)
+                if f and g_UXOfficial_ESPValid(f.FontObject) then
+                    g_UXOfficial_ShotESP.TemplateFont = f
+                    g_UXOfficial_ShotESP.TemplateFontObject = f.FontObject
+                    pcall(function() g_UXOfficial_ShotESP.TemplateTypeface = f.TypefaceFontName end)
+                    pcall(function() g_UXOfficial_ShotESP.TemplateColorAndOpacity = w.ColorAndOpacity end)
                     found = true
                 end
             end
@@ -2541,31 +2759,31 @@ local function g_masterahsanyt_ESPGetTemplateTextStyle()
         return false
     end
 
-    local canvas = g_masterahsanyt_ESPGetCanvas()
+    local canvas = g_UXOfficial_ESPGetCanvas()
     if canvas then scanWidget(canvas, 0) end
-    if not g_masterahsanyt_ESPValid(g_masterahsanyt_ShotESP.TemplateFontObject) and g_masterahsanyt_ESPValid(g_masterahsanyt_ShotESP.RootUI) then
-        scanWidget(g_masterahsanyt_ShotESP.RootUI, 0)
+    if not g_UXOfficial_ESPValid(g_UXOfficial_ShotESP.TemplateFontObject) and g_UXOfficial_ESPValid(g_UXOfficial_ShotESP.RootUI) then
+        scanWidget(g_UXOfficial_ShotESP.RootUI, 0)
     end
 
-    if not g_masterahsanyt_ESPValid(g_masterahsanyt_ShotESP.TemplateFontObject) and slua and slua.loadObject then
+    if not g_UXOfficial_ESPValid(g_UXOfficial_ShotESP.TemplateFontObject) and slua and slua.loadObject then
         for _, path in ipairs({
             "/Engine/EngineFonts/Roboto.Roboto",
             "/Engine/EngineFonts/Roboto",
             "/Engine/EngineFonts/DroidSansFallback.DroidSansFallback"
         }) do
             local ok, obj = pcall(slua.loadObject, path)
-            if ok and g_masterahsanyt_ESPValid(obj) then
-                g_masterahsanyt_ShotESP.TemplateFontObject = obj
+            if ok and g_UXOfficial_ESPValid(obj) then
+                g_UXOfficial_ShotESP.TemplateFontObject = obj
                 break
             end
         end
     end
 
-    return g_masterahsanyt_ShotESP.TemplateFont
+    return g_UXOfficial_ShotESP.TemplateFont
 end
 
--- ESP viewport size made by @Masterpiece2025
-local function g_masterahsanyt_ESPViewport(pc)
+-- ESP viewport size made by @UX_Official
+local function g_UXOfficial_ESPViewport(pc)
     local w,h
     local function take(x,y)
         x,y=tonumber(x),tonumber(y)
@@ -2577,15 +2795,15 @@ local function g_masterahsanyt_ESPViewport(pc)
         end
     end)
     if not w then pcall(function() local x,y=pc:GetViewportSize();take(x,y) end) end
-    if not w then pcall(function() local v=g_masterahsanyt_ESPV2(0,0);pc:GetViewportSize(v);take(v.X,v.Y) end) end
+    if not w then pcall(function() local v=g_UXOfficial_ESPV2(0,0);pc:GetViewportSize(v);take(v.X,v.Y) end) end
     if not w then pcall(function() local x,y=pc:GetViewportSize(0,0);take(x,y) end) end
     return w or 2400.0,h or 1080.0
 end
 
--- ESP HUD canvas made by @Masterpiece2025
-local function g_masterahsanyt_ESPGetCanvasLocalSize()
-    local canvas = g_masterahsanyt_ESPGetCanvas()
-    if not g_masterahsanyt_ESPValid(canvas) then return nil, nil end
+-- ESP HUD canvas made by @UX_Official
+local function g_UXOfficial_ESPGetCanvasLocalSize()
+    local canvas = g_UXOfficial_ESPGetCanvas()
+    if not g_UXOfficial_ESPValid(canvas) then return nil, nil end
 
     local cw, ch = nil, nil
     pcall(function()
@@ -2607,10 +2825,10 @@ local function g_masterahsanyt_ESPGetCanvasLocalSize()
     return cw, ch
 end
 
--- ESP canvas transform made by @Masterpiece2025
-local function g_masterahsanyt_ESPUpdateCanvasTransform(pc)
-    local canvas = g_masterahsanyt_ESPGetCanvas()
-    if not g_masterahsanyt_ESPValid(canvas) then return false end
+-- ESP canvas transform made by @UX_Official
+local function g_UXOfficial_ESPUpdateCanvasTransform(pc)
+    local canvas = g_UXOfficial_ESPGetCanvas()
+    if not g_UXOfficial_ESPValid(canvas) then return false end
 
     local calibrated = false
 
@@ -2620,11 +2838,11 @@ local function g_masterahsanyt_ESPUpdateCanvasTransform(pc)
             if geo then
                 local p0 = SlateBlueprintLibrary.AbsoluteToLocal(
                     geo,
-                    g_masterahsanyt_ESPV2(0, 0)
+                    g_UXOfficial_ESPV2(0, 0)
                 )
                 local p1 = SlateBlueprintLibrary.AbsoluteToLocal(
                     geo,
-                    g_masterahsanyt_ESPV2(100, 100)
+                    g_UXOfficial_ESPV2(100, 100)
                 )
 
                 if p0 and p1
@@ -2634,10 +2852,10 @@ local function g_masterahsanyt_ESPUpdateCanvasTransform(pc)
                     and p1.X>p0.X and p1.Y>p0.Y
                     and p1.X-p0.X<10000 and p1.Y-p0.Y<10000 then
 
-                    g_masterahsanyt_ShotESP.CanvasScaleX = (p1.X - p0.X) / 100.0
-                    g_masterahsanyt_ShotESP.CanvasScaleY = (p1.Y - p0.Y) / 100.0
-                    g_masterahsanyt_ShotESP.CanvasOffsetX = p0.X
-                    g_masterahsanyt_ShotESP.CanvasOffsetY = p0.Y
+                    g_UXOfficial_ShotESP.CanvasScaleX = (p1.X - p0.X) / 100.0
+                    g_UXOfficial_ShotESP.CanvasScaleY = (p1.Y - p0.Y) / 100.0
+                    g_UXOfficial_ShotESP.CanvasOffsetX = p0.X
+                    g_UXOfficial_ShotESP.CanvasOffsetY = p0.Y
                     calibrated = true
                 end
             end
@@ -2655,30 +2873,30 @@ local function g_masterahsanyt_ESPUpdateCanvasTransform(pc)
             end
         end)
 
-        g_masterahsanyt_ShotESP.CanvasScaleX = 1.0 / scale
-        g_masterahsanyt_ShotESP.CanvasScaleY = 1.0 / scale
-        g_masterahsanyt_ShotESP.CanvasOffsetX = 0.0
-        g_masterahsanyt_ShotESP.CanvasOffsetY = 0.0
+        g_UXOfficial_ShotESP.CanvasScaleX = 1.0 / scale
+        g_UXOfficial_ShotESP.CanvasScaleY = 1.0 / scale
+        g_UXOfficial_ShotESP.CanvasOffsetX = 0.0
+        g_UXOfficial_ShotESP.CanvasOffsetY = 0.0
     end
 
     return true
 end
 
--- ESP world to HUD projection made by @Masterpiece2025
-local function g_masterahsanyt_ESPProject(pc,worldLoc)
+-- ESP world to HUD projection made by @UX_Official
+local function g_UXOfficial_ESPProject(pc,worldLoc,state)
     local frame=ESPShared.Frame
     -- Skeleton results own their output; only the immediate raw scratch is shared.
-    if not frame.RawPixel then frame.RawPixel=g_masterahsanyt_ESPV2(0,0) end
+    if not frame.RawPixel then frame.RawPixel=g_UXOfficial_ESPV2(0,0) end
     local pix=ESPShared.ProjectRaw(pc,worldLoc,frame.Active and frame.RawPixel or nil)
     if not pix then return nil end
-    local sx,sy,ox,oy=ESPShared.CanvasTransform(g_masterahsanyt_ShotESP)
-    return g_masterahsanyt_ESPV2(pix.X*sx+ox,pix.Y*sy+oy)
+    local sx,sy,ox,oy=ESPShared.CanvasTransform(state or g_UXOfficial_ShotESP)
+    return g_UXOfficial_ESPV2(pix.X*sx+ox,pix.Y*sy+oy)
 end
 
 -- Fresh projections deliberately avoid screen-space lerp: it adds camera lag
 -- and desynchronizes the capsule outline from the independently projected bones.
 
-local function g_masterahsanyt_ESPActorOnScreen(head,feet,minX,minY,maxX,maxY)
+local function g_UXOfficial_ESPActorOnScreen(head,feet,minX,minY,maxX,maxY)
     local function usable(p)
         return p and ESPShared.Finite(p.X) and ESPShared.Finite(p.Y)
     end
@@ -2690,9 +2908,9 @@ local function g_masterahsanyt_ESPActorOnScreen(head,feet,minX,minY,maxX,maxY)
 end
 
 function ESPShared.ViewSize(pc)
-    local now=ESPShared.Frame.Active and ESPShared.Frame.Now or g_masterahsanyt_ESPNow()
+    local now=ESPShared.Frame.Active and ESPShared.Frame.Now or g_UXOfficial_ESPNow()
     if not ESPShared.Frame.Active or ESPShared.Frame.ViewPC~=pc or now<ESPShared.Frame.ViewAt or now-ESPShared.Frame.ViewAt>=0.25 then
-        ESPShared.Frame.ViewW,ESPShared.Frame.ViewH=g_masterahsanyt_ESPViewport(pc)
+        ESPShared.Frame.ViewW,ESPShared.Frame.ViewH=g_UXOfficial_ESPViewport(pc)
         ESPShared.Frame.ViewPC=pc;ESPShared.Frame.ViewAt=now
     end
     return ESPShared.Frame.ViewW,ESPShared.Frame.ViewH
@@ -2701,7 +2919,7 @@ function ESPShared.NativeProject(pc,location,pix)
     return pc:ProjectWorldLocationToScreen(location,pix,true)
 end
 function ESPShared.ActorProbeLocations(actor,entry)
-    local center,height,x,y,z=g_masterahsanyt_ESPGetCharacterVerticalBounds(actor,entry.Location)
+    local center,height,x,y,z=g_UXOfficial_ESPGetCharacterVerticalBounds(actor,entry.Location)
     if not x or not height then return nil,nil end
     entry.WorldHead=ESPShared.UpdateProbeVector(entry.WorldHead,x,y,z+height)
     entry.WorldFeet=ESPShared.UpdateProbeVector(entry.WorldFeet,x,y,z-height)
@@ -2709,29 +2927,32 @@ function ESPShared.ActorProbeLocations(actor,entry)
 end
 function ESPShared.ProjectRaw(pc,location,pix)
     if not ESPShared.VectorValues(location) or not ESPShared.ProjectionControllerValid(pc) then return nil end
-    pix=pix or g_masterahsanyt_ESPV2(0,0);pix.X=0;pix.Y=0
+    pix=pix or g_UXOfficial_ESPV2(0,0);pix.X=0;pix.Y=0
     local ok,result,out=pcall(ESPShared.NativeProject,pc,location,pix)
     if out then pix=out end
     local good,x,y=pcall(function() return tonumber(pix.X),tonumber(pix.Y) end)
-    if not ok or not good or not ESPShared.Finite(x) or not ESPShared.Finite(y) or math.abs(x)>=1e7 or math.abs(y)>=1e7 then return nil end
-    if result~=true and result~=1 and not (result==nil and (x~=0 or y~=0)) then return nil end
-    return pix
+    if not ok or not good or not ESPShared.Finite(x) or not ESPShared.Finite(y) or math.abs(x)>=1e7 or math.abs(y)>=1e7 then return nil,"unavailable" end
+    if result==false or result==0 then return nil,"offscreen" end
+    if result~=true and result~=1 and not (result==nil and (x~=0 or y~=0)) then return nil,"unavailable" end
+    return pix,"visible"
 end
 function ESPShared.ProbeActor(pc,actor)
     local entry=ESPShared.GetFrameRecord(actor)
     if entry.Projected and entry.PC==pc then return entry end
-    entry.Projected=true;entry.PC=pc;entry.OnScreen=false
+    entry.Projected=true;entry.PC=pc;entry.OnScreen=false;entry.ProjectionReason="unavailable"
     if not entry.Alive or not entry.Location then return entry end
     local ok,head,feet=pcall(ESPShared.ActorProbeLocations,actor,entry)
     if not ok then return entry end
-    entry.RawHead=entry.RawHead or g_masterahsanyt_ESPV2(0,0)
-    entry.RawFeet=entry.RawFeet or g_masterahsanyt_ESPV2(0,0)
-    local hp=ESPShared.ProjectRaw(pc,head,entry.RawHead)
-    local fp=ESPShared.ProjectRaw(pc,feet,entry.RawFeet)
+    entry.RawHead=entry.RawHead or g_UXOfficial_ESPV2(0,0)
+    entry.RawFeet=entry.RawFeet or g_UXOfficial_ESPV2(0,0)
+    local hp,hr=ESPShared.ProjectRaw(pc,head,entry.RawHead)
+    local fp,fr=ESPShared.ProjectRaw(pc,feet,entry.RawFeet)
     if hp then entry.RawHead=hp end;if fp then entry.RawFeet=fp end
     entry.HasHead=hp~=nil;entry.HasFeet=fp~=nil
     local width,height=ESPShared.ViewSize(pc)
-    entry.OnScreen=g_masterahsanyt_ESPActorOnScreen(hp,fp,0,0,width,height)
+    entry.OnScreen=g_UXOfficial_ESPActorOnScreen(hp,fp,0,0,width,height)
+    if entry.OnScreen then entry.ProjectionReason="visible"
+    elseif hp or fp or hr=="offscreen" or fr=="offscreen" then entry.ProjectionReason="offscreen" end
     return entry
 end
 function ESPShared.CanvasBounds(pc,state)
@@ -2744,34 +2965,35 @@ function ESPShared.CanvasBounds(pc,state)
 end
 function ESPShared.ProjectActor(pc,actor,state)
     local entry=ESPShared.ProbeActor(pc,actor)
-    if not entry.OnScreen then return nil,nil,false end
+    if not entry.OnScreen then return nil,nil,false,entry.ProjectionReason end
     local sx,sy,ox,oy=ESPShared.CanvasTransform(state)
-    local prefix="V2"
+    local prefix=state==g_UXOfficial_ShotESP and "V2" or "V1"
     local function convert(raw,field)
-        local p=entry[field] or g_masterahsanyt_ESPV2(0,0);entry[field]=p
+        local p=entry[field] or g_UXOfficial_ESPV2(0,0);entry[field]=p
         p.X=raw.X*sx+ox;p.Y=raw.Y*sy+oy;return p
     end
     local head=entry.HasHead and convert(entry.RawHead,prefix.."Head") or nil
     local feet=entry.HasFeet and convert(entry.RawFeet,prefix.."Feet") or nil
     local minX,minY,maxX,maxY=ESPShared.CanvasBounds(pc,state)
-    return head,feet,g_masterahsanyt_ESPActorOnScreen(head,feet,minX,minY,maxX,maxY)
+    local visible=g_UXOfficial_ESPActorOnScreen(head,feet,minX,minY,maxX,maxY)
+    return head,feet,visible,visible and "visible" or "offscreen"
 end
 
 
 -- ESP text setter with FText conversion fallback
 
--- ESP font style made by @Masterpiece2025
-local function g_masterahsanyt_ESPSetFont(textWidget, size)
-    if not g_masterahsanyt_ESPValid(textWidget) then return end
-    g_masterahsanyt_ESPGetTemplateTextStyle()
+-- ESP font style made by @UX_Official
+local function g_UXOfficial_ESPSetFont(textWidget, size)
+    if not g_UXOfficial_ESPValid(textWidget) then return end
+    g_UXOfficial_ESPGetTemplateTextStyle()
     pcall(function()
-        local f = textWidget.Font or g_masterahsanyt_ShotESP.TemplateFont
+        local f = textWidget.Font or g_UXOfficial_ShotESP.TemplateFont
         if f then
-            if g_masterahsanyt_ESPValid(g_masterahsanyt_ShotESP.TemplateFontObject) then
-                pcall(function() f.FontObject = g_masterahsanyt_ShotESP.TemplateFontObject end)
+            if g_UXOfficial_ESPValid(g_UXOfficial_ShotESP.TemplateFontObject) then
+                pcall(function() f.FontObject = g_UXOfficial_ShotESP.TemplateFontObject end)
             end
-            if g_masterahsanyt_ShotESP.TemplateTypeface then
-                pcall(function() f.TypefaceFontName = g_masterahsanyt_ShotESP.TemplateTypeface end)
+            if g_UXOfficial_ShotESP.TemplateTypeface then
+                pcall(function() f.TypefaceFontName = g_UXOfficial_ShotESP.TemplateTypeface end)
             end
             pcall(function() f.Size = size end)
             if f.OutlineSettings then
@@ -2786,7 +3008,7 @@ local function g_masterahsanyt_ESPSetFont(textWidget, size)
             pcall(function() textWidget.Font = f end)
         end
         if textWidget.SetShadowOffset then
-            pcall(function() textWidget:SetShadowOffset(g_masterahsanyt_ESPV2(0.0,0.0)) end)
+            pcall(function() textWidget:SetShadowOffset(g_UXOfficial_ESPV2(0.0,0.0)) end)
         end
         if textWidget.SetShadowColorAndOpacity then
             pcall(function() textWidget:SetShadowColorAndOpacity(ESP_TEXT_CLEAR) end)
@@ -2794,12 +3016,12 @@ local function g_masterahsanyt_ESPSetFont(textWidget, size)
     end)
 end
 
--- ESP text color made by @Masterpiece2025
-local function g_masterahsanyt_ESPSetTextColor(textWidget, color)
-    if not g_masterahsanyt_ESPValid(textWidget) or not color then return end
+-- ESP text color made by @UX_Official
+local function g_UXOfficial_ESPSetTextColor(textWidget, color)
+    if not g_UXOfficial_ESPValid(textWidget) or not color then return end
     local applied = false
     pcall(function()
-        local sc = textWidget.ColorAndOpacity or g_masterahsanyt_ShotESP.TemplateColorAndOpacity or (SlateColor and SlateColor())
+        local sc = textWidget.ColorAndOpacity or g_UXOfficial_ShotESP.TemplateColorAndOpacity or (SlateColor and SlateColor())
         if sc then
             sc.SpecifiedColor = color
             pcall(function() sc.ColorUseRule = 0 end)
@@ -2818,16 +3040,16 @@ local function g_masterahsanyt_ESPSetTextColor(textWidget, color)
     pcall(function() if textWidget.SetRenderOpacity then textWidget:SetRenderOpacity(1.0) end end)
 end
 
--- ESP line widget made by @Masterpiece2025
-local function g_masterahsanyt_ESPCreateLine(color,parent)
-    local canvas = parent or g_masterahsanyt_ESPGetCanvas()
-    if not g_masterahsanyt_ESPValid(canvas) then return nil end
-    local budget = g_masterahsanyt_ShotESP.BuildRemaining
+-- ESP line widget made by @UX_Official
+local function g_UXOfficial_ESPCreateLine(color,parent)
+    local canvas = parent or g_UXOfficial_ESPGetCanvas()
+    if not g_UXOfficial_ESPValid(canvas) then return nil end
+    local budget = g_UXOfficial_ShotESP.BuildRemaining
     if budget ~= nil then
         if budget <= 0 then return nil end
-        g_masterahsanyt_ShotESP.BuildRemaining = budget - 1
+        g_UXOfficial_ShotESP.BuildRemaining = budget - 1
     end
-    local pooled=canvas==g_masterahsanyt_ShotESP.Canvas and ESPWidgetPool.Take(ESPWidgetPool.V2,"Line",canvas)
+    local pooled=canvas==g_UXOfficial_ShotESP.Canvas and ESPWidgetPool.Take(ESPWidgetPool.V2,"Line",canvas)
     if pooled then
         local ok=pcall(function() pooled.Widget:SetBrushColor(color) end)
         if ok then pooled.Visible=false;return pooled end
@@ -2835,23 +3057,23 @@ local function g_masterahsanyt_ESPCreateLine(color,parent)
     end
     local border = nil
     pcall(function() border = CGame:NewObjectFromPath("/Script/UMG.Border", canvas) end)
-    if not g_masterahsanyt_ESPValid(border) then return nil end
+    if not g_UXOfficial_ESPValid(border) then return nil end
     pcall(function()
         border:SetBrushColor(color)
         border:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
-        border:SetRenderTransformPivot(g_masterahsanyt_ESPV2(0.0, 0.5))
+        border:SetRenderTransformPivot(g_UXOfficial_ESPV2(0.0, 0.5))
     end)
     local slot = nil
     pcall(function() slot = canvas:AddChildToCanvas(border) end)
-    if not slot then g_masterahsanyt_ESPDestroyWidgetData({Widget=border}) return nil end
+    if not slot then g_UXOfficial_ESPDestroyWidgetData({Widget=border}) return nil end
     pcall(function() slot:SetAutoSize(false) slot:SetZOrder(30) end)
     local data={Widget=border, Slot=slot}
-    if canvas==g_masterahsanyt_ShotESP.Canvas then ESPWidgetPool.Tag(ESPWidgetPool.V2,"Line",canvas,data) end
+    if canvas==g_UXOfficial_ShotESP.Canvas then ESPWidgetPool.Tag(ESPWidgetPool.V2,"Line",canvas,data) end
     return data
 end
 
--- ESP line made by @Masterpiece2025
-local function g_masterahsanyt_ESPDrawLine(data, x1, y1, x2, y2, thickness)
+-- ESP line made by @UX_Official
+local function g_UXOfficial_ESPDrawLine(data, x1, y1, x2, y2, thickness)
     if not data or not data.Widget or not data.Slot then return false end
     local dx, dy = x2-x1, y2-y1
     local len = math.sqrt(dx*dx + dy*dy)
@@ -2872,11 +3094,11 @@ local function g_masterahsanyt_ESPDrawLine(data, x1, y1, x2, y2, thickness)
     -- that reject mutable structs fall back once to the original setter path.
     local setterOK=pcall(function()
         if data.VectorReuseDisabled then
-            data.Slot:SetPosition(g_masterahsanyt_ESPV2(x1, y1 - thickness*0.5))
-            data.Slot:SetSize(g_masterahsanyt_ESPV2(len, thickness))
+            data.Slot:SetPosition(g_UXOfficial_ESPV2(x1, y1 - thickness*0.5))
+            data.Slot:SetSize(g_UXOfficial_ESPV2(len, thickness))
         else
-            data.PosVec=data.PosVec or g_masterahsanyt_ESPV2(x1, y1 - thickness*0.5)
-            data.SizeVec=data.SizeVec or g_masterahsanyt_ESPV2(len, thickness)
+            data.PosVec=data.PosVec or g_UXOfficial_ESPV2(x1, y1 - thickness*0.5)
+            data.SizeVec=data.SizeVec or g_UXOfficial_ESPV2(len, thickness)
             data.PosVec.X=x1;data.PosVec.Y=y1-thickness*0.5
             data.SizeVec.X=len;data.SizeVec.Y=thickness
             data.Slot:SetPosition(data.PosVec)
@@ -2888,8 +3110,8 @@ local function g_masterahsanyt_ESPDrawLine(data, x1, y1, x2, y2, thickness)
     if not setterOK and not data.VectorReuseDisabled then
         data.VectorReuseDisabled=true;data.PosVec=nil;data.SizeVec=nil
         setterOK=pcall(function()
-            data.Slot:SetPosition(g_masterahsanyt_ESPV2(x1, y1 - thickness*0.5))
-            data.Slot:SetSize(g_masterahsanyt_ESPV2(len, thickness))
+            data.Slot:SetPosition(g_UXOfficial_ESPV2(x1, y1 - thickness*0.5))
+            data.Slot:SetSize(g_UXOfficial_ESPV2(len, thickness))
             data.Widget:SetRenderAngle(angle)
             if not data.Visible then data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible) end
         end)
@@ -2901,8 +3123,8 @@ local function g_masterahsanyt_ESPDrawLine(data, x1, y1, x2, y2, thickness)
     return true
 end
 
--- ESP widget hide made by @Masterpiece2025
-local function g_masterahsanyt_ESPHide(data)
+-- ESP widget hide made by @UX_Official
+local function g_UXOfficial_ESPHide(data)
     if data and data.Visible~=false and data.Widget then
         local ok=pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end)
         if not ok then data.Broken=true end
@@ -2910,393 +3132,45 @@ local function g_masterahsanyt_ESPHide(data)
     end
 end
 
-local function g_masterahsanyt_ESPDestroyGroup(group)
-    if not group then return end
-    for _, data in ipairs(group) do g_masterahsanyt_ESPDestroyWidgetData(data) end
-end
+
 
 -- Check native widget validity at discovery cadence; failed setters mark a
 -- piece broken immediately. This avoids an IsValid bridge call per piece/frame.
-local function g_masterahsanyt_ESPGroupHealthy(group)
-    if not group then return false end
-    local now = g_masterahsanyt_ShotESP.Now
-    local validate = not group.ValidatedAt or now < group.ValidatedAt or now-group.ValidatedAt >= 0.35
-    for _, data in ipairs(group) do
-        if data.Broken or (validate and not g_masterahsanyt_ESPValid(data.Widget)) then return false end
-    end
-    if validate then group.ValidatedAt = now end
-    return true
-end
+
 
 -- Keep partial groups across ticks; budgeted creation prevents first-visibility spikes.
-local function g_masterahsanyt_ESPLineGroup(registry, key, count, color, parent)
-    local group = registry[key]
-    if group and not g_masterahsanyt_ESPGroupHealthy(group) then
-        g_masterahsanyt_ESPDestroyGroup(group)
-        group = nil
-    end
-    if not group or #group > count then
-        g_masterahsanyt_ESPDestroyGroup(group)
-        group = {}
-        registry[key] = group
-    end
-    while #group < count do
-        local data = g_masterahsanyt_ESPCreateLine(color, parent)
-        if not data then return nil end
-        group[#group + 1] = data
-        g_masterahsanyt_ESPHide(data)
-    end
-    return group
-end
+
 
 -- Existing geometry and widgets are reused. Stable identity performs no native
 -- color setters; failed brush assignments remain eligible for retry.
-local function g_masterahsanyt_ESPApplyGroupTheme(group,theme,kind)
-    if not group or group.ThemeKey==theme.Key then return end
-    local ok=pcall(function()
-        for i,piece in ipairs(group) do
-            local color=theme.Main
-            if kind=="Header" then
-                if i>=23 then color=theme.Background
-                elseif i>=9 and i<=12 then color=theme.Light end
-            elseif kind=="Arcs" then
-                if i>=11 and i<=20 then color=theme.Light end
-            elseif kind=="Footer" then
-                if i<=4 then color=theme.Light end
-            elseif kind=="Health" then
-                if i==1 then color=theme.Background
-                elseif i>=10 then color=theme.Light
-                else color=theme.Empty end
-            end
-            piece.Widget:SetBrushColor(color)
-        end
-    end)
-    if ok then group.ThemeKey=theme.Key end
-end
-
-local function g_masterahsanyt_ESPHideGroup(group)
-    if not group then return end
-    for _, data in ipairs(group) do g_masterahsanyt_ESPHide(data) end
-end
-
-local function g_masterahsanyt_ESPHideDetailedEnemy(key)
-    g_masterahsanyt_ESPHide(g_masterahsanyt_ShotESP.Lines[key])
-    g_masterahsanyt_ESPHideGroup(g_masterahsanyt_ShotESP.Boxes[key])
-    g_masterahsanyt_ESPHideGroup(g_masterahsanyt_ShotESP.HealthBars[key])
-    g_masterahsanyt_ESPHideGroup(g_masterahsanyt_ShotESP.Skeletons[key])
-    g_masterahsanyt_ESPHideGroup(g_masterahsanyt_ShotESP.Headers[key])
-    local decor=g_masterahsanyt_ShotESP.Decorations[key]
-    if decor and decor.Visible~=false then pcall(function() decor.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end) decor.Visible=false end
-end
-
-local g_masterahsanyt_ESPHealthRatio
-
-local function g_masterahsanyt_ESPSetGroupVisible(group,visible)
-    if not group or group.GroupVisible==visible then return end
-    for _,data in ipairs(group) do
-        if visible then
-            pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible) end)
-            data.Visible=true
-        else g_masterahsanyt_ESPHide(data) end
-    end
-    group.GroupVisible=visible
-end
-
-local function g_masterahsanyt_ESPCreateDecorationRoot(poolKind)
-    local canvas=g_masterahsanyt_ESPGetCanvas()
-    if not g_masterahsanyt_ESPValid(canvas) then return nil end
-    poolKind=poolKind or "Decor"
-    local pooled=ESPWidgetPool.Take(ESPWidgetPool.V2,poolKind,canvas)
-    if pooled then
-        local ok=pcall(function()
-            pooled.Slot:SetZOrder(poolKind=="Header" and 30 or 29)
-            pooled.Widget:SetRenderScale(g_masterahsanyt_ESPV2(1.0,1.0))
-            pooled.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
-        end)
-        if ok then pooled.Visible=true;return pooled end
-        pcall(function() pooled.Widget:RemoveFromParent() end)
-    end
-    local root=nil
-    pcall(function() root=CGame:NewObjectFromPath("/Script/UMG.CanvasPanel",canvas) end)
-    if not g_masterahsanyt_ESPValid(root) then return nil end
-    local slot=nil
-    pcall(function() slot=canvas:AddChildToCanvas(root) end)
-    if not slot then g_masterahsanyt_ESPDestroyWidgetData({Widget=root}) return nil end
-    pcall(function()
-        slot:SetAutoSize(false)
-        slot:SetSize(g_masterahsanyt_ESPV2(1000.0,1400.0))
-        slot:SetZOrder(29)
-        root:SetRenderTransformPivot(g_masterahsanyt_ESPV2(0.0,0.0))
-        root:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
-    end)
-    return ESPWidgetPool.Tag(ESPWidgetPool.V2,poolKind,canvas,{Widget=root,Slot=slot,Groups={},Visible=true})
-end
-
-local function g_masterahsanyt_ESPDecorGroup(data,name,count,color)
-    return g_masterahsanyt_ESPLineGroup(data.Groups,name,count,color,data.Widget)
-end
-
-
-local function g_masterahsanyt_ESPBuildArcs(data)
-    local group=g_masterahsanyt_ESPDecorGroup(data,"Arcs",26,ESP_REAL)
-    if not group then return nil end
-    if group.Built then return group end
-    local cx,cy,half,ry=500.0,385.0,268.0,180.0
-    -- Progressive stroke curve: 2x at both corners, 5x at the center.
-    -- Red base thickness is 3.0; white base thickness is 1.5.
-    local redThickness={6.0,10.5,15.0,10.5,6.0}
-    local whiteThickness={3.0,5.25,7.5,5.25,3.0}
-    local index=1
-    for _,side in ipairs({-1,1}) do
-        local previous=nil
-        for step=0,5 do
-            local angle=(-70+step*28)*math.pi/180
-            local p={X=cx+side*half*math.cos(angle),Y=cy+ry*math.sin(angle)}
-            if previous then
-                g_masterahsanyt_ESPDrawLine(group[index],previous.X,previous.Y,p.X,p.Y,redThickness[step])
-                index=index+1
-            end
-            previous=p
-        end
-    end
-    local tickIndex=21
-    for _,side in ipairs({-1,1}) do
-        local x=cx+side*half*1.02
-        for _,oy in ipairs({-24.0,0.0,24.0}) do
-            g_masterahsanyt_ESPDrawLine(group[tickIndex],x-side*5.0,cy+oy,x+side*2.0,cy+oy,2.2)
-            tickIndex=tickIndex+1
-        end
-    end
-    local ih,ir=half*.82,ry*.76
-    for _,side in ipairs({-1,1}) do
-        local previous=nil
-        for step=0,5 do
-            local angle=(-54+step*(108/5))*math.pi/180
-            local p={X=cx+side*ih*math.cos(angle),Y=cy+ir*math.sin(angle)}
-            if previous then
-                pcall(function() group[index].Widget:SetBrushColor(ESP_WHITE) end)
-                g_masterahsanyt_ESPDrawLine(group[index],previous.X,previous.Y,p.X,p.Y,whiteThickness[step])
-                index=index+1
-            end
-            previous=p
-        end
-    end
-    group.Built=true group.GroupVisible=true
-    return group
-end
-
-local function g_masterahsanyt_ESPBuildHealth(data)
-    local group=g_masterahsanyt_ESPDecorGroup(data,"Health",11,ESP_REAL)
-    if not group then return nil end
-    if group.Built then return group end
-    -- Twice the original footprint so distant health remains readable.
-    local x,barBottom,barTop,barW=700.0,1120.0,564.0,60.0
-    pcall(function()
-        for i=1,11 do group[i].Widget:SetBrushColor(ESP_REAL) end
-    end)
-    g_masterahsanyt_ESPDrawLine(group[1],x,barTop,x,barBottom,barW)
-    local sh=(barBottom-barTop)/8
-    for i=1,8 do
-        local y1=barBottom-(i-1)*sh-2
-        local y2=barBottom-i*sh+2
-        g_masterahsanyt_ESPDrawLine(group[i+1],x,y1,x,y2,barW*.64)
-    end
-    g_masterahsanyt_ESPDrawLine(group[10],x-barW*.5,barTop,x+barW*.5,barTop,2.0)
-    g_masterahsanyt_ESPDrawLine(group[11],x-barW*.5,barBottom,x+barW*.5,barBottom,2.0)
-    group.Built=true group.GroupVisible=true group.Filled=-1
-    return group
-end
-
-local function g_masterahsanyt_ESPBuildFooter(data)
-    local group=g_masterahsanyt_ESPDecorGroup(data,"Footer",6,ESP_WHITE)
-    if not group then return nil end
-    if group.Built then return group end
-    local cx,y,w=500.0,1243.0,394.0
-    local s={{cx-w*.5,y,cx-w*.29,y},{cx-w*.5,y,cx-w*.58,y-7},{cx+w*.29,y,cx+w*.5,y},{cx+w*.5,y,cx+w*.58,y-7},{cx-w*.23,y,cx-w*.19,y},{cx+w*.19,y,cx+w*.23,y}}
-    for i,v in ipairs(s) do pcall(function() group[i].Widget:SetBrushColor(i>=5 and ESP_REAL or ESP_WHITE) end) g_masterahsanyt_ESPDrawLine(group[i],v[1],v[2],v[3],v[4],i>=5 and 2.2 or 1.6) end
-    group.Built=true group.GroupVisible=true
-    return group
-end
-
-local function g_masterahsanyt_ESPUpdateDecoration(key,character,head,feet,opt,stage,isBot)
-    local enabled=opt.Name or opt.Box or opt.Health or opt.Distance
-    local data=g_masterahsanyt_ShotESP.Decorations[key]
-    if not enabled or not head or not feet then
-        if data and data.Visible~=false then pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end) data.Visible=false end
-        return
-    end
-    if not data or not g_masterahsanyt_ESPValid(data.Widget) then
-        g_masterahsanyt_ESPDestroyWidgetData(data)
-        data=g_masterahsanyt_ESPCreateDecorationRoot()
-        g_masterahsanyt_ShotESP.Decorations[key]=data
-    end
-    if not data then return end
-    local h=math.abs(feet.Y-head.Y)
-    if h<8 then return end
-    local scale=h/1000.0
-    local x,y=head.X-500.0*scale,head.Y-200.0*scale
-    local moved=not data.X or math.abs(data.X-x)>=.25 or math.abs(data.Y-y)>=.25
-    local scaled=not data.Scale or math.abs(data.Scale-scale)>=.001
-    if moved then
-        local ok=pcall(function() data.Slot:SetPosition(g_masterahsanyt_ESPV2(x,y)) end)
-        if ok then data.X,data.Y=x,y end
-    end
-    if scaled then
-        local ok=pcall(function() data.Widget:SetRenderScale(g_masterahsanyt_ESPV2(scale,scale)) end)
-        if ok then data.Scale=scale else data.Scale=nil end
-    end
-    if data.Visible~=true then
-        local ok=pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible) end)
-        if ok then data.Visible=true end
-    end
-    -- Header: handled by ESPUpdateHeaderFrame (screen-space, dynamic width) — hide DecorationRoot version
-    if data.Groups.Header then g_masterahsanyt_ESPSetGroupVisible(data.Groups.Header, false) end
-    local theme=g_masterahsanyt_ESPTheme(isBot)
-    local arcs=data.Groups.Arcs
-    if opt.Box then arcs=g_masterahsanyt_ESPBuildArcs(data) end
-    if arcs then g_masterahsanyt_ESPApplyGroupTheme(arcs,theme,"Arcs") end
-    g_masterahsanyt_ESPSetGroupVisible(arcs,opt.Box==true)
-    local health=data.Groups.Health
-    if opt.Health then health=g_masterahsanyt_ESPBuildHealth(data) end
-    local healthTypeChanged=health and health.ThemeKey~=theme.Key
-    if health then g_masterahsanyt_ESPApplyGroupTheme(health,theme,"Health") end
-    g_masterahsanyt_ESPSetGroupVisible(health,opt.Health==true)
-    if health and opt.Health then
-        local filled=math.ceil(g_masterahsanyt_ESPHealthRatio(character)*8-.001)
-        if health.Filled~=filled or healthTypeChanged then
-            local ok=pcall(function() for i=1,8 do health[i+1].Widget:SetBrushColor(i<=filled and theme.Main or theme.Empty) end end)
-            if ok then health.Filled=filled end
-        end
-    end
-    local footer=data.Groups.Footer
-    if opt.Distance then footer=g_masterahsanyt_ESPBuildFooter(data) end
-    if footer then g_masterahsanyt_ESPApplyGroupTheme(footer,theme,"Footer") end
-    g_masterahsanyt_ESPSetGroupVisible(footer,opt.Distance==true)
-end
-
-local function g_masterahsanyt_ESPUpdateHeaderFrame(key,head,feet,enabled,isBot)
-    local group=g_masterahsanyt_ShotESP.Headers[key]
-    if not enabled or not head or not feet then g_masterahsanyt_ESPHideGroup(group) return end
-    local h=math.abs(feet.Y-head.Y)
-    -- Compact distance scaling.  The bottom edge stays above the head and all
-    -- height growth happens upward, so zooming never pushes the plate onto the body.
-    local w=math.max(68.0,math.min(232.0,h*0.315))
-    local cached=g_masterahsanyt_ShotESP.Names[key] and g_masterahsanyt_ShotESP.Names[key].CachedName or ""
-    w=math.max(w,math.min(232.0,28.0+#tostring(cached)*6.0))
-    local hh=math.max(18.0,math.min(48.0,h*0.070))
-    local headGap=math.max(4.0,math.min(10.0,h*0.025))
-    local cx=head.X
-    local b=head.Y-headGap
-    local t=b-hh
-    local cy=(t+b)*0.5
-    local l,r=cx-w*0.5,cx+w*0.5
-    local cut=hh*0.28
-    -- 25 frame/background widgets + 8 horizontal fill bands per corner.
-    -- The bands approximate true triangles without using rotated rectangles,
-    -- which were the source of the original black corner leakage.
-    local root = g_masterahsanyt_ShotESP.HeaderRoots[key]
-    if not root or not g_masterahsanyt_ESPValid(root.Widget) then
-        g_masterahsanyt_ESPDestroyGroup(group)
-        g_masterahsanyt_ShotESP.Headers[key] = nil
-        group = nil
-        g_masterahsanyt_ESPDestroyWidgetData(root)
-        root = g_masterahsanyt_ESPCreateDecorationRoot("Header")
-        g_masterahsanyt_ShotESP.HeaderRoots[key] = root
-        if not root then return end
-        group=root.Groups.__Header
-        root.Groups.__Header=nil
-        g_masterahsanyt_ShotESP.Headers[key]=group
-        pcall(function() root.Slot:SetZOrder(30) end)
-    end
-    -- Move 57 header pieces with one parent slot. Width/height changes still
-    -- rebuild the exact original geometry with constant stroke thickness.
-    local rootY = b
-    local moved = not root.X or math.abs(root.X-cx) >= 0.25 or math.abs(root.Y-rootY) >= 0.25
-    if moved then
-        local ok = pcall(function() root.Slot:SetPosition(g_masterahsanyt_ESPV2(cx,rootY)) end)
-        if ok then root.X,root.Y = cx,rootY end
-    end
-    local theme=g_masterahsanyt_ESPTheme(isBot)
-    local ready = group and #group == 57
-    if ready then g_masterahsanyt_ESPApplyGroupTheme(group,theme,"Header") end
-    if ready and group.Width and math.abs(group.Width-w) < 0.25 and math.abs(group.Height-hh) < 0.25 then
-        local healthy = g_masterahsanyt_ESPGroupHealthy(group)
-        if healthy then
-            for _, piece in ipairs(group) do
-                if piece.Drawn then
-                    if piece.Visible ~= true then
-                        local ok = pcall(function() piece.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible) end)
-                        if ok then piece.Visible = true end
-                    end
-                else g_masterahsanyt_ESPHide(piece) end
-            end
-            return
-        end
-    end
-    group=g_masterahsanyt_ESPLineGroup(g_masterahsanyt_ShotESP.Headers,key,57,ESP_REAL,root.Widget)
-    if not group then return end
-    cx, b, t, cy = 0.0, 0.0, -hh, -hh*0.5
-    l, r = -w*0.5, w*0.5
-    local seg={{l+cut,t,r-cut,t},{r-cut,t,r,t+cut},{r,t+cut,r,b-cut},{r,b-cut,r-cut,b},{r-cut,b,l+cut,b},{l+cut,b,l,b-cut},{l,b-cut,l,t+cut},{l,t+cut,l+cut,t}}
-    if not group.HeaderStyled then
-        local ok=pcall(function() for i=23,57 do group[i].Slot:SetZOrder(0) end end)
-        if ok then group.HeaderStyled=true end
-    end
-    g_masterahsanyt_ESPApplyGroupTheme(group,theme,"Header")
-    -- octagon border
-    for i,s in ipairs(seg) do g_masterahsanyt_ESPDrawLine(group[i],s[1],s[2],s[3],s[4],2.0) end
-    -- white inner accent lines on top/bottom edges
-    g_masterahsanyt_ESPDrawLine(group[9],l+cut*1.05,t,l+w*0.16,t,1.25)
-    g_masterahsanyt_ESPDrawLine(group[10],r-w*0.16,t,r-cut*1.05,t,1.25)
-    g_masterahsanyt_ESPDrawLine(group[11],l+cut*1.05,b,l+w*0.16,b,1.25)
-    g_masterahsanyt_ESPDrawLine(group[12],r-w*0.16,b,r-cut*1.05,b,1.25)
-    -- bottom spike
-    g_masterahsanyt_ESPDrawLine(group[13],cx-cut*0.7,b,cx,b+cut,2.0)
-    g_masterahsanyt_ESPDrawLine(group[14],cx,b+cut,cx+cut*0.7,b,2.0)
-    -- chevrons (side arrows)
-    local co=cut*0.70
-    g_masterahsanyt_ESPDrawLine(group[15],l-co*1.9,cy,l-co*1.25,cy-co,2.2)
-    g_masterahsanyt_ESPDrawLine(group[16],l-co*1.9,cy,l-co*1.25,cy+co,2.2)
-    g_masterahsanyt_ESPDrawLine(group[17],r+co*1.9,cy,r+co*1.25,cy-co,2.2)
-    g_masterahsanyt_ESPDrawLine(group[18],r+co*1.9,cy,r+co*1.25,cy+co,2.2)
-    g_masterahsanyt_ESPDrawLine(group[19],l-co*2.8,cy,l-co*2.15,cy-co,2.2)
-    g_masterahsanyt_ESPDrawLine(group[20],l-co*2.8,cy,l-co*2.15,cy+co,2.2)
-    g_masterahsanyt_ESPDrawLine(group[21],r+co*2.8,cy,r+co*2.15,cy-co,2.2)
-    g_masterahsanyt_ESPDrawLine(group[22],r+co*2.8,cy,r+co*2.15,cy+co,2.2)
-    -- background: center + left strip + right strip (3-part fill of octagon interior)
-    g_masterahsanyt_ESPDrawLine(group[23],l+cut,cy,r-cut,cy,hh)
-    g_masterahsanyt_ESPDrawLine(group[24],l,cy,l+cut,cy,hh-2*cut)
-    g_masterahsanyt_ESPDrawLine(group[25],r-cut,cy,r,cy,hh-2*cut)
-    -- Fill each missing corner triangle with horizontal stepped bands.  Every
-    -- band starts inside the diagonal, so black cannot cross the red border.
-    local cornerSteps=8
-    local bandH=cut/cornerSteps
-    for i=1,cornerSteps do
-        local inset=(i-1)*bandH
-        local topY=t+(i-0.5)*bandH
-        local bottomY=b-(i-0.5)*bandH
-        local leftStart=l+cut-inset
-        local rightEnd=r-cut+inset
-
-        if inset>0.5 then
-            g_masterahsanyt_ESPDrawLine(group[25+i],leftStart,topY,l+cut+0.5,topY,bandH)
-            g_masterahsanyt_ESPDrawLine(group[33+i],r-cut-0.5,topY,rightEnd,topY,bandH)
-            g_masterahsanyt_ESPDrawLine(group[41+i],leftStart,bottomY,l+cut+0.5,bottomY,bandH)
-            g_masterahsanyt_ESPDrawLine(group[49+i],r-cut-0.5,bottomY,rightEnd,bottomY,bandH)
-        else
-            g_masterahsanyt_ESPHide(group[25+i])
-            g_masterahsanyt_ESPHide(group[33+i])
-            g_masterahsanyt_ESPHide(group[41+i])
-            g_masterahsanyt_ESPHide(group[49+i])
-        end
-    end
-    group.Width, group.Height = w, hh
-    for _, piece in ipairs(group) do piece.Drawn = piece.Visible == true end
-end
 
 
 
-g_masterahsanyt_ESPHealthRatio = function(character)
+
+
+
+local g_UXOfficial_ESPHealthRatio
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+g_UXOfficial_ESPHealthRatio = function(character)
     local hp, maxHp = nil, nil
     pcall(function()
         hp = character.Health or character.HP or character.CurrentHealth
@@ -3312,24 +3186,24 @@ end
 
 
 
-local g_masterahsanyt_ESPBones = {
+local g_UXOfficial_ESPBones = {
     head={"Head","head","head_01"}, neck={"neck_01","Neck","neck"}, pelvis={"pelvis","Pelvis"},
     ls={"upperarm_l","UpperArm_L","clavicle_l"}, le={"lowerarm_l","LowerArm_L"}, lw={"hand_l","Hand_L"},
     rs={"upperarm_r","UpperArm_R","clavicle_r"}, re={"lowerarm_r","LowerArm_R"}, rw={"hand_r","Hand_R"},
     lh={"thigh_l","Thigh_L","hip_l"}, lk={"calf_l","Calf_L","knee_l"}, la={"foot_l","Foot_L"},
     rh={"thigh_r","Thigh_R","hip_r"}, rk={"calf_r","Calf_R","knee_r"}, ra={"foot_r","Foot_R"}
 }
-local g_masterahsanyt_ESPBoneLinks={{"head","neck"},{"neck","ls"},{"ls","le"},{"le","lw"},{"neck","rs"},{"rs","re"},{"re","rw"},{"neck","pelvis"},{"pelvis","lh"},{"lh","lk"},{"lk","la"},{"pelvis","rh"},{"rh","rk"},{"rk","ra"}}
+local g_UXOfficial_ESPBoneLinks={{"head","neck"},{"neck","ls"},{"ls","le"},{"le","lw"},{"neck","rs"},{"rs","re"},{"re","rw"},{"neck","pelvis"},{"pelvis","lh"},{"lh","lk"},{"lk","la"},{"pelvis","rh"},{"rh","rk"},{"rk","ra"}}
 
 -- Cache only the bone-name lookup; world positions and camera projections remain fresh.
-local function g_masterahsanyt_ESPBoneScreen(pc, mesh, id, names, cache)
+local function g_UXOfficial_ESPBoneScreen(pc, mesh, id, names, cache, state)
     local cached = cache[id]
     if cached then
         local ok, loc = pcall(function()
             if mesh.GetSocketLocation then return mesh:GetSocketLocation(cached)
             elseif mesh.GetBoneLocation then return mesh:GetBoneLocation(cached) end
         end)
-        if ok and loc and tonumber(loc.X) then return g_masterahsanyt_ESPProject(pc,loc) end
+        if ok and loc and tonumber(loc.X) then return g_UXOfficial_ESPProject(pc,loc,state) end
         cache[id] = nil
     end
     for _, name in ipairs(names) do
@@ -3344,802 +3218,113 @@ local function g_masterahsanyt_ESPBoneScreen(pc, mesh, id, names, cache)
         end)
         if ok and loc and tonumber(loc.X) then
             cache[id] = name
-            return g_masterahsanyt_ESPProject(pc,loc)
+            return g_UXOfficial_ESPProject(pc,loc,state)
         end
     end
     return nil
 end
 
-local function g_masterahsanyt_ESPUpdateSkeleton(key, character, pc, enabled, isBot)
-    local group = g_masterahsanyt_ShotESP.Skeletons[key]
-    if not enabled then g_masterahsanyt_ESPHideGroup(group) return end
-    local mesh = nil
-    pcall(function() mesh=character.Mesh or (character.GetMesh and character:GetMesh()) end)
-    if not g_masterahsanyt_ESPValid(mesh) then g_masterahsanyt_ESPHideGroup(group) return end
-    if g_masterahsanyt_ShotESP.BoneMeshes[key] ~= mesh then
-        g_masterahsanyt_ShotESP.BoneMeshes[key] = mesh
-        g_masterahsanyt_ShotESP.BoneNameCache[key] = {}
-        g_masterahsanyt_ShotESP.BonePoints[key] = {}
-    end
-    local points = g_masterahsanyt_ShotESP.BonePoints[key]
-    local cache = g_masterahsanyt_ShotESP.BoneNameCache[key]
-    local theme=g_masterahsanyt_ESPTheme(isBot)
-    group = g_masterahsanyt_ESPLineGroup(g_masterahsanyt_ShotESP.Skeletons,key,#g_masterahsanyt_ESPBoneLinks,theme.Main)
-    if not group then return end
-    g_masterahsanyt_ESPApplyGroupTheme(group,theme,"Skeleton")
-    for id, names in pairs(g_masterahsanyt_ESPBones) do
-        points[id] = g_masterahsanyt_ESPBoneScreen(pc,mesh,id,names,cache)
-    end
-    local ankle = points.la or points.ra
-    local skeletonH = (points.head and ankle) and math.abs(ankle.Y-points.head.Y) or 360.0
-    local thickness = math.max(1.0,math.min(2.8,skeletonH*0.0028))
-    for i, link in ipairs(g_masterahsanyt_ESPBoneLinks) do
-        local a, b = points[link[1]], points[link[2]]
-        if a and b then g_masterahsanyt_ESPDrawLine(group[i],a.X,a.Y,b.X,b.Y,thickness)
-        else g_masterahsanyt_ESPHide(group[i]) end
-    end
-end
 
--- ESP enemy name widget made by @Masterpiece2025
-local function g_masterahsanyt_ESPCreateNameTag(isBot)
-    local canvas = g_masterahsanyt_ESPGetCanvas()
-    if not g_masterahsanyt_ESPValid(canvas) then return nil end
-    local pooled=ESPWidgetPool.Take(ESPWidgetPool.V2,"NameV2",canvas)
-    if pooled then
-        local theme=g_masterahsanyt_ESPTheme(isBot)
-        g_masterahsanyt_ESPSetTextColor(pooled.Text,theme.Text)
-        g_masterahsanyt_ESPSetTextColor(pooled.DistanceText,theme.Text)
-        g_masterahsanyt_ESPSetFont(pooled.Text,tonumber(_G.g_masterahsanyt_MasterShotESP.NameFontSize) or 16,0)
-        g_masterahsanyt_ESPSetFont(pooled.DistanceText,tonumber(_G.g_masterahsanyt_MasterShotESP.DistanceFontSize) or 20,0)
-        pooled.IsBot=isBot;pooled.ContainerVisible=false
-        if pooled then return pooled end
-    end
 
-    local container, nameText, distanceText = nil, nil, nil
-    pcall(function() container = CGame:NewObjectFromPath("/Script/UMG.CanvasPanel", canvas) end)
-    if not g_masterahsanyt_ESPValid(container) then return nil end
-    pcall(function() nameText = CGame:NewObjectFromPath("/Script/UMG.TextBlock", container) end)
-    pcall(function() distanceText = CGame:NewObjectFromPath("/Script/UMG.TextBlock", container) end)
-    if not g_masterahsanyt_ESPValid(nameText) or not g_masterahsanyt_ESPValid(distanceText) then
-        pcall(function() container:RemoveFromParent() end)
-        return nil
-    end
+-- ESP enemy name widget made by @UX_Official
 
-    pcall(function()
-        nameText:SetText("")
-        distanceText:SetText("")
-        nameText:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
-        distanceText:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
-        if nameText.SetJustification then nameText:SetJustification(1) end
-        if nameText.SetRenderTransformPivot then nameText:SetRenderTransformPivot(g_masterahsanyt_ESPV2(.5,.5)) end
-        if distanceText.SetJustification then distanceText:SetJustification(1) end
-        if distanceText.SetRenderTransformPivot then distanceText:SetRenderTransformPivot(g_masterahsanyt_ESPV2(.5,.5)) end
-    end)
 
-    local theme=g_masterahsanyt_ESPTheme(isBot)
-    g_masterahsanyt_ESPSetTextColor(nameText, theme.Text)
-    g_masterahsanyt_ESPSetTextColor(distanceText, theme.Text)
-    g_masterahsanyt_ESPSetFont(nameText, tonumber(_G.g_masterahsanyt_MasterShotESP.NameFontSize) or 16, 0)
-    -- Distance labels are intentionally borderless; the larger glyphs provide clarity.
-    g_masterahsanyt_ESPSetFont(distanceText, tonumber(_G.g_masterahsanyt_MasterShotESP.DistanceFontSize) or 20, 0)
-    local nameSlot, distanceSlot, mainSlot = nil, nil, nil
-    pcall(function() nameSlot = container:AddChildToCanvas(nameText) end)
-    pcall(function() distanceSlot = container:AddChildToCanvas(distanceText) end)
-    if not nameSlot or not distanceSlot then
-        pcall(function() container:RemoveFromParent() end)
-        return nil
-    end
-    pcall(function() mainSlot = canvas:AddChildToCanvas(container) end)
-    if not mainSlot then
-        pcall(function() container:RemoveFromParent() end)
-        return nil
-    end
+-- ESP enemy name and distance made by @UX_Official
 
-    pcall(function()
-        mainSlot:SetAutoSize(false)
-        mainSlot:SetAlignment(g_masterahsanyt_ESPV2(0.0, 0.0))
-        mainSlot:SetZOrder(65)
-        nameSlot:SetAutoSize(true)
-        nameSlot:SetAlignment(g_masterahsanyt_ESPV2(0.5, 0.5))
-        nameSlot:SetZOrder(1)
-        distanceSlot:SetAutoSize(true)
-        distanceSlot:SetAlignment(g_masterahsanyt_ESPV2(0.5, 0.5))
-        distanceSlot:SetZOrder(1)
-    end)
 
-    local data={
-        Widget = container,
-        Text = nameText,
-        DistanceText = distanceText,
-        TextSlot = nameSlot,
-        DistanceSlot = distanceSlot,
-        Slot = mainSlot,
-        IsBot = isBot
-    }
-    return ESPWidgetPool.Tag(ESPWidgetPool.V2,"NameV2",canvas,data)
-end
+-- ESP enemy and bot counter HUD made by @UX_Official
 
--- ESP enemy name and distance made by @Masterpiece2025
-local function g_masterahsanyt_ESPUpdateNameTag(key, character, headScreen, footScreen, isBot, distance, forceName, forceDistance)
-    local showName = _G.g_masterahsanyt_ESPOptions.Name == true
-    local showDistance = _G.g_masterahsanyt_ESPOptions.Distance == true
-    if forceName~=nil then showName=forceName==true end
-    if forceDistance~=nil then showDistance=forceDistance==true end
-    local data = g_masterahsanyt_ShotESP.Names[key]
-    if not showName and not showDistance then
-        if data and data.ContainerVisible~=false and g_masterahsanyt_ESPValid(data.Widget) then pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end) data.ContainerVisible=false end
-        return
-    end
-    -- Fix: only cache non-empty resolved names; "" is truthy in Lua so never cache it
-    local name = nil
-    if showName then
-        local cached = data and data.CachedName
-        if type(cached) == "string" and #cached > 0 then
-            name = cached
-        else
-            name = g_masterahsanyt_ESPResolvePlayerName(character)
-            if data and type(name) == "string" and #name > 0 then
-                data.CachedName = name
-            end
-        end
-        -- Fallback label for display only (not cached, so future frames retry)
-        if not (type(name) == "string" and #name > 0) then
-            name = isBot and "BOT" or "PLAYER"
-        end
-    else
-        name = ""
-    end
-    if not headScreen then
-        if data and g_masterahsanyt_ESPValid(data.Widget) then
-            pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end)
-            data.ContainerVisible=false
-        end
-        return
-    end
 
-    if not data or not g_masterahsanyt_ESPValid(data.Widget) then
-        g_masterahsanyt_ESPDestroyWidgetData(data)
-        data = g_masterahsanyt_ESPCreateNameTag(isBot)
-        g_masterahsanyt_ShotESP.Names[key] = data
-        -- Only cache real resolved names on creation, not fallback labels
-        if data and type(name)=="string" and #name>0 and name~="BOT" and name~="PLAYER" then
-            data.CachedName = name
-        end
-    end
-    if not data then return end
-    if data.IsBot~=isBot then
-        local theme=g_masterahsanyt_ESPTheme(isBot)
-        g_masterahsanyt_ESPSetTextColor(data.Text,theme.Text)
-        g_masterahsanyt_ESPSetTextColor(data.DistanceText,theme.Text)
-        data.IsBot=isBot
-    end
+-- ESP counter position and tracer origin made by @UX_Official
 
-    local dist = math.max(0, math.floor((tonumber(distance) or 0) + 0.5))
-    local distanceLabel = string.format("%dm", dist)
 
-    local bodyH=(footScreen and math.abs(footScreen.Y-headScreen.Y)) or 120.0
-    local charCount=#name
-    pcall(function() if utf8 and utf8.len then charCount=utf8.len(name) or charCount end end)
-    -- Same compact, bottom-anchored geometry as ESPUpdateHeaderFrame.
-    local w=math.max(68.0,math.min(232.0,bodyH*0.315))
-    w=math.max(w,math.min(232.0,28.0+charCount*6.0))
-    local hh=math.max(18.0,math.min(48.0,bodyH*0.070))
-    local nameScale=math.max(0.80,math.min(1.18,math.min(bodyH/330.0,(w*0.80)/math.max(1.0,charCount*8.4))))
-    local distanceScale=math.max(0.60,math.min(1.30,bodyH/200.0))
-    local offscreenDistance = forceDistance==true and forceName==false
-    if offscreenDistance then distanceScale=math.max(distanceScale,1.10) end
+-- ESP enemy scan made by @UX_Official
 
-    -- Anchor the lower edge above the head; only the upper edge expands with scale.
-    local cx = headScreen.X
-    local headGap=math.max(4.0,math.min(10.0,bodyH*0.025))
-    local bottomY=headScreen.Y-headGap
-    local x = cx - w*0.5
-    local y = bottomY-hh
 
-    -- Distance text: at FEET position (CanvasPanel doesn't clip children outside bounds)
-    local footY = footScreen and footScreen.Y or (headScreen.Y + bodyH)
-    local distY = (footY - y) + bodyH*0.020   -- relative to container top-left, at feet level
-    local distX = footScreen and (footScreen.X - x) or (w*0.5)
+-- ESP stale widget cleanup made by @UX_Official
 
-    local nameVisibilityChanged=data.ShowName~=showName
-    local distanceVisibilityChanged=data.ShowDistance~=showDistance
-    local layoutChanged=not data.LayoutX or math.abs(data.LayoutX-x)>=0.25 or math.abs(data.LayoutY-y)>=0.25 or
-        math.abs((data.LayoutW or 0)-w)>=0.25 or math.abs((data.LayoutH or 0)-hh)>=0.25
 
-    local applied = pcall(function()
-        local shownName = showName and name or ""
-        local shownDistance = showDistance and distanceLabel or ""
-        if data.LastName ~= shownName then
-            data.Text:SetText(shownName)
-            data.LastName = shownName
-        end
-        if data.NameScale~=nameScale then data.Text:SetRenderScale(g_masterahsanyt_ESPV2(nameScale,nameScale)) end
-        if data.DistanceScale~=distanceScale then data.DistanceText:SetRenderScale(g_masterahsanyt_ESPV2(distanceScale,distanceScale)) end
-        if data.LastDistance ~= shownDistance then
-            data.DistanceText:SetText(shownDistance)
-            data.LastDistance = shownDistance
-        end
-        if nameVisibilityChanged then
-            data.Text:SetWidgetVisibility(showName and UEnums.ESlateVisibility.SelfHitTestInvisible or UEnums.ESlateVisibility.Collapsed)
-        end
-        if distanceVisibilityChanged then
-            data.DistanceText:SetWidgetVisibility(showDistance and UEnums.ESlateVisibility.SelfHitTestInvisible or UEnums.ESlateVisibility.Collapsed)
-        end
 
-        -- Move the container to match the header octagon exactly
-        if layoutChanged then
-            data.Slot:SetPosition(g_masterahsanyt_ESPV2(x, y))
-            data.Slot:SetSize(g_masterahsanyt_ESPV2(w, hh))
-        end
 
-        -- Name text centered inside container (matches header box center)
-        if data.LayoutW~=w or data.LayoutH~=hh then
-            data.TextSlot:SetPosition(g_masterahsanyt_ESPV2(w*0.5, hh*0.5))
-        end
+-- ESP main HUD update made by @UX_Official
 
-        -- Distance text below the header box
-        local distChanged = not data.DistX or math.abs(data.DistX-distX)>=0.25 or math.abs((data.DistY or 0)-distY)>=0.25
-        if distChanged then
-            data.DistanceSlot:SetPosition(g_masterahsanyt_ESPV2(distX, distY))
-        end
-
-        if data.ContainerVisible~=true then
-            data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
-        end
-    end)
-    if not applied then return end
-    data.ShowName,data.ShowDistance=showName,showDistance
-    data.NameScale=nameScale
-    data.DistanceScale=distanceScale
-    data.LayoutX,data.LayoutY,data.LayoutW,data.LayoutH=x,y,w,hh
-    data.DistX,data.DistY=distX,distY
-    data.ContainerVisible=true
-end
-
--- ESP enemy and bot counter HUD made by @Masterpiece2025
-local function g_masterahsanyt_ESPCreateCounter()
-    local canvas = g_masterahsanyt_ESPGetCanvas()
-    if not g_masterahsanyt_ESPValid(canvas) then return nil end
-    local container=nil
-    pcall(function() container=CGame:NewObjectFromPath("/Script/UMG.CanvasPanel",canvas) end)
-    if not g_masterahsanyt_ESPValid(container) then return nil end
-    -- ESP V2 keeps the shipped 218.4 x 33.6 HUD counter footprint.
-    local displayW,displayH=218.4,33.6
-    local fontSize,fontScale=13,1.2
-    local width,height,shieldH=294.0,44.0,52.0
-    local sx,sy=displayW/width,displayH/shieldH
-    local strokeScale=math.min(sx,sy)
-    local half=width*0.5
-    local pieces={}
-
-    local function addRect(x,y,w,h,color,z)
-        local widget=nil
-        pcall(function() widget=CGame:NewObjectFromPath("/Script/UMG.Border",container) end)
-        if not g_masterahsanyt_ESPValid(widget) then return nil end
-        local slot=nil
-        pcall(function()
-            widget:SetBrushColor(color)
-            widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
-            slot=container:AddChildToCanvas(widget)
-            slot:SetAutoSize(false)
-            slot:SetPosition(g_masterahsanyt_ESPV2(x*sx,y*sy))
-            slot:SetSize(g_masterahsanyt_ESPV2(math.max(1.0,w*sx),math.max(1.0,h*sy)))
-            slot:SetZOrder(z or 1)
-        end)
-        if not slot then return nil end
-        pieces[#pieces+1]={Widget=widget,Slot=slot}
-        return pieces[#pieces]
-    end
-
-    local function addLine(x1,y1,x2,y2,thickness,color,z)
-        local line=g_masterahsanyt_ESPCreateLine(color,container)
-        if not line then return nil end
-        pcall(function() line.Slot:SetZOrder(z or 8) end)
-        g_masterahsanyt_ESPDrawLine(line,x1*sx,y1*sy,x2*sx,y2*sy,thickness*strokeScale)
-        pieces[#pieces+1]=line
-        return line
-    end
-
-    -- True trapezoid panels: horizontal scanlines keep every sloped edge clean.
-    local panelSteps=16
-    local bandH=height/panelSteps
-    for i=1,panelSteps do
-        local y=(i-1)*bandH
-        local t=(i-0.5)/panelSteps
-        local outerInset=2.0+t*18.0
-        local innerInset=34.0-t*24.0
-        local leftRight=half-innerInset
-        local rightLeft=half+innerInset
-        local red=g_masterahsanyt_ESPScaleColor(ESP_COUNTER_RED_DARK,0.82+t*0.28,1.0)
-        local blue=g_masterahsanyt_ESPScaleColor(ESP_COUNTER_BLUE_DARK,0.92+t*0.42,1.0)
-        addRect(outerInset,y,leftRight-outerInset,bandH+0.15,red,1)
-        addRect(rightLeft,y,width-outerInset-rightLeft,bandH+0.15,blue,1)
-    end
-
-    -- Bright polygon outlines matching the reference silhouette.
-    local lp={{2,1},{half-34,1},{half-20,height*0.66},{half-10,height},{20,height},{2,1}}
-    local rp={{width-2,1},{half+34,1},{half+20,height*0.66},{half+10,height},{width-20,height},{width-2,1}}
-    for i=1,#lp-1 do addLine(lp[i][1],lp[i][2],lp[i+1][1],lp[i+1][2],2.1,ESP_COUNTER_RED,7) end
-    for i=1,#rp-1 do addLine(rp[i][1],rp[i][2],rp[i+1][1],rp[i+1][2],2.1,ESP_COUNTER_BLUE,7) end
-
-    -- Independent downward center shield (not the legacy rotated diamond).
-    local shieldSteps=18
-    local shieldBand=shieldH/shieldSteps
-    for i=1,shieldSteps do
-        local y=(i-1)*shieldBand
-        local t=(i-0.5)/shieldSteps
-        local hw
-        if t<0.68 then hw=34.0-t*17.0 else hw=22.5-(t-0.68)*39.0 end
-        hw=math.max(9.0,hw)
-        addRect(half-hw,y,hw*2.0,shieldBand+0.15,ESP_COUNTER_CENTER,5)
-    end
-
-    -- End chevrons and the white center accents/V.
-    addLine(5,5,12,height-5,4.0,ESP_COUNTER_CENTER,9)
-    addLine(12,5,19,height-5,4.0,ESP_COUNTER_RED,9)
-    addLine(width-5,5,width-12,height-5,4.0,ESP_COUNTER_CENTER,9)
-    addLine(width-12,5,width-19,height-5,4.0,ESP_COUNTER_BLUE,9)
-    addLine(half-12,5,half-7,height*0.58,4.5,ESP_REAL_LIGHT,10)
-    addLine(half+12,5,half+7,height*0.58,4.5,ESP_BOT_LIGHT,10)
-    addLine(half-11,14,half,35,6.0,ESP_WHITE,11)
-    addLine(half+11,14,half,35,6.0,ESP_WHITE,11)
-
-    local function addText(initial,x,color)
-        local text=nil
-        pcall(function() text=CGame:NewObjectFromPath("/Script/UMG.TextBlock",container) end)
-        if not g_masterahsanyt_ESPValid(text) then return nil,nil end
-        local slot=nil
-        pcall(function()
-            text:SetText(initial)
-            text:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
-            if text.SetJustification then text:SetJustification(1) end
-            slot=container:AddChildToCanvas(text)
-            slot:SetAutoSize(true)
-            slot:SetAlignment(g_masterahsanyt_ESPV2(0.5,0.5))
-            slot:SetPosition(g_masterahsanyt_ESPV2(x*sx,displayH*0.5))
-            slot:SetZOrder(12)
-        end)
-        g_masterahsanyt_ESPSetTextColor(text,color)
-        g_masterahsanyt_ESPSetFont(text,fontSize,0)
-        pcall(function()
-            text:SetRenderTransformPivot(g_masterahsanyt_ESPV2(0.5,0.5))
-            text:SetRenderScale(g_masterahsanyt_ESPV2(fontScale,fontScale))
-        end)
-        return text,slot
-    end
-
-    local realText=addText("REAL: 0",half*0.5,g_masterahsanyt_ESPTheme(false).Text)
-    local botText=addText("BOT: 0",half+half*0.5,g_masterahsanyt_ESPTheme(true).Text)
-    if not realText or not botText then
-        g_masterahsanyt_ESPDestroyWidgetData({Widget=container})
-        return nil
-    end
-
-    local mainSlot=nil
-    pcall(function() mainSlot=canvas:AddChildToCanvas(container) end)
-    if not mainSlot then g_masterahsanyt_ESPDestroyWidgetData({Widget=container}) return nil end
-
-    local anchored=false
-    pcall(function()
-        mainSlot:SetAutoSize(false)
-        mainSlot:SetSize(g_masterahsanyt_ESPV2(displayW,displayH))
-        mainSlot:SetZOrder(60)
-        -- Viewport-independent top-center anchor: survives aspect ratio, DPI,
-        -- notch and safe-zone variations without drifting toward a corner.
-        if mainSlot.SetAnchors and Anchors then
-            local anchors=nil
-            pcall(function()
-                anchors=Anchors(
-                    g_masterahsanyt_ESPV2(0.5,0.0),
-                    g_masterahsanyt_ESPV2(0.5,0.0)
-                )
-            end)
-            if not anchors then pcall(function() anchors=Anchors() end) end
-            if anchors then
-                pcall(function() anchors.Minimum=g_masterahsanyt_ESPV2(0.5,0.0) end)
-                pcall(function() anchors.Maximum=g_masterahsanyt_ESPV2(0.5,0.0) end)
-                mainSlot:SetAnchors(anchors)
-                mainSlot:SetAlignment(g_masterahsanyt_ESPV2(0.5,0.0))
-                anchored=true
-            end
-        end
-    end)
-
-    return {Widget=container,Slot=mainSlot,RealText=realText,BotText=botText,
-        Width=displayW,Height=displayH,FontSize=fontSize,FontScale=fontScale,DiamondSize=0,Pieces=pieces,ViewportAnchored=anchored}
-end
-
--- ESP counter position and tracer origin made by @Masterpiece2025
-local function g_masterahsanyt_ESPUpdateCounter(realCount, botCount, pc)
-
-    local data = g_masterahsanyt_ShotESP.Counter
-    if not data or not g_masterahsanyt_ESPValid(data.Widget) then
-        -- The static counter is built atomically; the budget applies to enemy
-        -- line groups that would otherwise all spawn together.
-        local budget = g_masterahsanyt_ShotESP.BuildRemaining
-        g_masterahsanyt_ShotESP.BuildRemaining = nil
-        data = g_masterahsanyt_ESPCreateCounter()
-        g_masterahsanyt_ShotESP.BuildRemaining = budget
-        g_masterahsanyt_ShotESP.Counter = data
-    end
-    if not data then return nil end
-
-    local cw = g_masterahsanyt_ShotESP.ViewportW
-    local centerX = nil
-
-    if tonumber(cw) and cw > 1 then
-        centerX = cw * 0.5
-    else
-
-        local vw = g_masterahsanyt_ESPViewport(pc)
-        centerX =
-            (vw * 0.5) * (g_masterahsanyt_ShotESP.CanvasScaleX or 1.0)
-            + (g_masterahsanyt_ShotESP.CanvasOffsetX or 0.0)
-    end
-
-    if not centerX then return nil end
-
-    local counterY = tonumber(_G.g_masterahsanyt_MasterShotESP.CounterY) or 36.0
-
-    if data.LastReal ~= realCount then
-        local ok=pcall(function() data.RealText:SetText(string.format("REAL: %d", realCount or 0)) end)
-        if ok then data.LastReal = realCount end
-    end
-    if data.LastBot ~= botCount then
-        local ok=pcall(function() data.BotText:SetText(string.format("BOT: %d", botCount or 0)) end)
-        if ok then data.LastBot = botCount end
-    end
-
-    local positionChanged = data.CenterX ~= centerX or data.CounterY ~= counterY
-    local visibleChanged = data.Visible ~= true
-    local applied = pcall(function()
-        if positionChanged and data.ViewportAnchored then
-            data.Slot:SetPosition(g_masterahsanyt_ESPV2(0.0,counterY))
-        elseif positionChanged then
-            data.Slot:SetAlignment(g_masterahsanyt_ESPV2(0.0,0.0))
-            data.Slot:SetPosition(g_masterahsanyt_ESPV2(centerX-data.Width*0.5,counterY))
-        end
-        if visibleChanged then data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible) end
-    end)
-    if applied then data.CenterX,data.CounterY,data.Visible = centerX,counterY,true end
-
-    local diamondSize = tonumber(data.DiamondSize) or 20.0
-    local anchorX = centerX
-    local anchorY = counterY + (data.Height * 0.5) + (diamondSize / math.sqrt(2.0))
-
-    data.AnchorX = anchorX
-    data.AnchorY = anchorY
-
-    g_masterahsanyt_ShotESP.TracerOrigin = g_masterahsanyt_ESPV2(anchorX, anchorY)
-    return g_masterahsanyt_ShotESP.TracerOrigin
-end
-
--- ESP enemy scan made by @Masterpiece2025
-local function g_masterahsanyt_ESPScanEnemies()
-    local pc = g_masterahsanyt_ESPGetController()
-    local me = g_masterahsanyt_ESPGetLocalCharacter()
-    if not pc or not me then g_masterahsanyt_ShotESP.Enemies = {} return nil, 0, 0 end
-    local myLoc = ESPShared.GetFrameRecord(me).Location
-    if not myLoc then g_masterahsanyt_ShotESP.Enemies = {} return pc, 0, 0 end
-    local myTeam = g_masterahsanyt_ESPGetTeamID(me)
-
-    local list = {}
-    local realCount, botCount = 0, 0
-    local pawns=ESPShared.GetFramePawns()
-    pawns = pawns or _G.g_masterahsanyt_TrackedCharacters
-    if pawns then
-        for _, character in pairs(pawns) do
-            if character~=me and ESPShared.GetFrameRecord(character).Alive then
-                local team = g_masterahsanyt_ESPGetTeamID(character)
-                -- Fix: only skip as same-team when both IDs are non-zero and equal
-                local sameTeam = false
-                if myTeam ~= nil and team ~= nil then
-                    local tNum, mNum = tonumber(team), tonumber(myTeam)
-                    sameTeam = tNum and mNum and tNum > 0 and mNum > 0 and tNum == mNum
-                end
-                if not sameTeam then
-                    local loc = ESPShared.GetFrameRecord(character).Location
-                    local dist = ESPShared.DistanceMetersFrom(ESPShared.GetFrameRecord(character),myLoc)
-                    if dist <= (tonumber(_G.g_masterahsanyt_MasterShotESP.MaxRangeMeters) or 400.0) then
-                        local key = g_masterahsanyt_ESPGetPlayerKey(character)
-                        local isBot = g_masterahsanyt_ESPIsBot(character,key)
-                        if isBot then botCount = botCount + 1 else realCount = realCount + 1 end
-                        list[#list+1] = {Character=character, Key=key, IsBot=isBot, Distance=dist}
-                    end
-                end
-            end
-        end
-    end
-    table.sort(list, function(a,b)
-        if a.Distance == b.Distance then return a.Key < b.Key end
-        return (a.Distance or 99999) < (b.Distance or 99999)
-    end)
-    g_masterahsanyt_ShotESP.Enemies = list
-    return pc, realCount, botCount
-end
-
--- ESP stale widget cleanup made by @Masterpiece2025
-local function g_masterahsanyt_ESPPrune(active,alive)
-    -- Visual caches follow the displayed set. Counting metadata follows alive.
-    -- Move header children into their actor-free parent bundle before pruning
-    -- either registry; no detached child can follow a different enemy.
-    for key,root in pairs(g_masterahsanyt_ShotESP.HeaderRoots) do
-        if not active[key] and root.PoolOwner and root.Groups then
-            root.Groups.__Header=g_masterahsanyt_ShotESP.Headers[key]
-            g_masterahsanyt_ShotESP.Headers[key]=nil
-        end
-    end
-    for _,registry in ipairs({g_masterahsanyt_ShotESP.Lines,g_masterahsanyt_ShotESP.Names,
-        g_masterahsanyt_ShotESP.Decorations,g_masterahsanyt_ShotESP.HeaderRoots}) do
-        for key,data in pairs(registry) do
-            if not active[key] then g_masterahsanyt_ESPDestroyWidgetData(data);registry[key]=nil end
-        end
-    end
-    for _,registry in ipairs({g_masterahsanyt_ShotESP.Boxes,g_masterahsanyt_ShotESP.HealthBars,
-        g_masterahsanyt_ShotESP.Skeletons,g_masterahsanyt_ShotESP.Headers,g_masterahsanyt_ShotESP.Footers}) do
-        for key,group in pairs(registry) do
-            if not active[key] then g_masterahsanyt_ESPDestroyGroup(group);registry[key]=nil end
-        end
-    end
-    for _,registry in ipairs({g_masterahsanyt_ShotESP.BuildStage,g_masterahsanyt_ShotESP.BoneNameCache,
-        g_masterahsanyt_ShotESP.BoneMeshes,g_masterahsanyt_ShotESP.BonePoints}) do
-        for key in pairs(registry) do if not active[key] then registry[key]=nil end end
-    end
-    for key in pairs(g_masterahsanyt_ShotESP._BotCache) do if not alive[key] then g_masterahsanyt_ShotESP._BotCache[key]=nil end end
-end
-
--- ESP main HUD update made by @Masterpiece2025
-local function g_masterahsanyt_ESPUpdate()
-    local opt = _G.g_masterahsanyt_ESPOptions
-    local anyEnabled = opt and (opt.Name or opt.Line or opt.Box or opt.Health or opt.Distance or opt.Skeleton or opt.Counter)
-    if not _G.g_masterahsanyt_MasterShotESP.Enabled or not anyEnabled then
-        if not g_masterahsanyt_ShotESP.Disabled then g_masterahsanyt_ESPResetWidgets() end
-        g_masterahsanyt_ShotESP.Disabled = true
-        return
-    end
-    g_masterahsanyt_ShotESP.Disabled = false
-    local buildBudget = tonumber(_G.g_masterahsanyt_MasterShotESP.WidgetBuildBudget) or 96
-    if buildBudget ~= buildBudget or buildBudget == math.huge then buildBudget = 96 end
-    g_masterahsanyt_ShotESP.BuildRemaining = math.max(1, math.floor(buildBudget))
-
-    local world = g_masterahsanyt_ESPWorld()
-    if world ~= g_masterahsanyt_ShotESP.LastWorld then
-        g_masterahsanyt_ESPResetWidgets()
-        g_masterahsanyt_ShotESP.LastWorld = world
-        g_masterahsanyt_ShotESP.LastScanClock = -999.0
-        g_masterahsanyt_ShotESP.LastTransformClock = -999.0
-        g_masterahsanyt_ShotESP.TracerOrigin = nil
-    end
-
-    if g_masterahsanyt_ShotESP.Canvas and not g_masterahsanyt_ESPValid(g_masterahsanyt_ShotESP.Canvas) then
-        g_masterahsanyt_ESPResetWidgets()
-    end
-    local canvas = g_masterahsanyt_ESPGetCanvas()
-    if not canvas then return end
-    local now = g_masterahsanyt_ESPNow()
-    g_masterahsanyt_ShotESP.Now = now
-    if now < g_masterahsanyt_ShotESP.LastScanClock then
-        g_masterahsanyt_ShotESP.LastScanClock = -999.0
-        g_masterahsanyt_ShotESP.LastTransformClock = -999.0
-    end
-    local pc = g_masterahsanyt_ESPGetController()
-    local me = g_masterahsanyt_ESPGetLocalCharacter()
-    if pc ~= g_masterahsanyt_ShotESP.LastController or me ~= g_masterahsanyt_ShotESP.LastPawn then
-        g_masterahsanyt_ESPResetWidgets()
-        g_masterahsanyt_ShotESP.LastController, g_masterahsanyt_ShotESP.LastPawn = pc,me
-        canvas = g_masterahsanyt_ESPGetCanvas()
-        if not canvas then return end
-    end
-    if not pc or not me then return end
-    local myLoc = ESPShared.GetFrameRecord(me).Location
-    local realCount, botCount = nil, nil
-    if (now - g_masterahsanyt_ShotESP.LastScanClock) >= (tonumber(_G.g_masterahsanyt_MasterShotESP.ScanInterval) or 0.30) then
-        pc, realCount, botCount = g_masterahsanyt_ESPScanEnemies()
-        g_masterahsanyt_ShotESP.LastScanClock = now
-        g_masterahsanyt_ShotESP.RealCount, g_masterahsanyt_ShotESP.BotCount = realCount, botCount
-    end
-    pc = pc or g_masterahsanyt_ESPGetController()
-    if not pc then return end
-
-    if (now - (g_masterahsanyt_ShotESP.LastTransformClock or -999.0))
-        >= (tonumber(_G.g_masterahsanyt_MasterShotESP.TransformInterval) or 0.50) then
-        g_masterahsanyt_ESPUpdateCanvasTransform(pc)
-        local cw,ch=g_masterahsanyt_ESPGetCanvasLocalSize()
-        if cw and ch then g_masterahsanyt_ShotESP.ViewportW,g_masterahsanyt_ShotESP.ViewportH=cw,ch end
-        local rw,rh=g_masterahsanyt_ESPViewport(pc)
-        g_masterahsanyt_ShotESP.RawViewportW,g_masterahsanyt_ShotESP.RawViewportH=rw,rh
-        g_masterahsanyt_ShotESP.LastTransformClock = now
-    end
-
-    local rawW,rawH=ESPShared.ViewSize(pc)
-    -- The tracer uses the physical viewport midpoint in canvas coordinates.
-    local canvasScaleX=ESPShared.SafeNumber(g_masterahsanyt_ShotESP.CanvasScaleX,1.0,0.00001,100)
-    local canvasScaleY=ESPShared.SafeNumber(g_masterahsanyt_ShotESP.CanvasScaleY,1.0,0.00001,100)
-    local canvasOffsetX=ESPShared.SafeNumber(g_masterahsanyt_ShotESP.CanvasOffsetX,0.0,-1e7,1e7)
-    local canvasOffsetY=ESPShared.SafeNumber(g_masterahsanyt_ShotESP.CanvasOffsetY,0.0,-1e7,1e7)
-    local originCenter = g_masterahsanyt_ESPV2(
-        (rawW*0.5)*canvasScaleX+canvasOffsetX,
-        4.0*canvasScaleY+canvasOffsetY
-    )
-    local active,alive=g_masterahsanyt_ShotESP.Active,g_masterahsanyt_ShotESP.Alive
-    g_masterahsanyt_ShotESP.RealCount,g_masterahsanyt_ShotESP.BotCount=g_masterahsanyt_ESPFilterEnemies(
-        g_masterahsanyt_ShotESP.Enemies,myLoc,_G.g_masterahsanyt_MasterShotESP.MaxRangeMeters,alive)
-    if opt.Counter then
-        g_masterahsanyt_ESPUpdateCounter(
-            g_masterahsanyt_ShotESP.RealCount or 0,
-            g_masterahsanyt_ShotESP.BotCount or 0,
-            pc
-        )
-    elseif g_masterahsanyt_ShotESP.Counter then
-        g_masterahsanyt_ESPHide(g_masterahsanyt_ShotESP.Counter)
-    end
-
-    -- Counter-only mode stops here after validating cached scan candidates, avoiding
-    -- projection, skeleton, box and per-enemy widget work entirely.
-    local detailedEnabled=opt.Name or opt.Line or opt.Box or opt.Health or opt.Distance or opt.Skeleton
-    if not detailedEnabled then
-        for key in pairs(active) do active[key]=nil end
-        g_masterahsanyt_ESPPrune(active,alive)
-        return
-    end
-
-    for key in pairs(active) do active[key]=nil end
-    local configuredMax=math.floor(ESPShared.SafeNumber(_G.g_masterahsanyt_MasterShotESP.MaxRendered,8,1,64))
-    local maxRendered = configuredMax
-    local renderedCount=0
-    -- Keep the nearest-candidate budget; counting still validates every actor.
-    for index,item in ipairs(g_masterahsanyt_ShotESP.Enemies) do
-        if index>maxRendered then break end
-        local c,key=item.Character,item.Key
-        local headScreen,footScreen,onScreen=ESPShared.ProjectActor(pc,c,g_masterahsanyt_ShotESP)
-        if onScreen then
-            if renderedCount<maxRendered then
-                renderedCount=renderedCount+1
-                active[key] = true
-                local buildStage=g_masterahsanyt_ShotESP.BuildStage[key] or 1
-                local color = item.IsBot and ESP_BOT or ESP_REAL
-                local line = g_masterahsanyt_ShotESP.Lines[key]
-
-                local colorKey = item.IsBot and "BOT" or "REAL"
-                if opt.Line and (not line or not g_masterahsanyt_ESPValid(line.Widget)) then
-                    g_masterahsanyt_ESPDestroyWidgetData(line)
-                    line = g_masterahsanyt_ESPCreateLine(color)
-                    if line then line.ColorKey = colorKey end
-                    g_masterahsanyt_ShotESP.Lines[key] = line
-                elseif opt.Line and line and line.ColorKey ~= colorKey then
-                    pcall(function() line.Widget:SetBrushColor(color) end)
-                    line.ColorKey = colorKey
-                end
-
-                if opt.Line and line then
-                    local tracerTarget = headScreen or footScreen
-                    if tracerTarget then
-                        g_masterahsanyt_ESPDrawLine(
-                            line,
-                            originCenter.X, originCenter.Y,
-                            tracerTarget.X, tracerTarget.Y,
-                            tonumber(_G.g_masterahsanyt_MasterShotESP.TracerThickness) or 1.80
-                        )
-                    end
-                elseif line then g_masterahsanyt_ESPHide(line) end
-
-                g_masterahsanyt_ESPUpdateDecoration(key,c,headScreen,footScreen,opt,buildStage,item.IsBot)
-                g_masterahsanyt_ESPUpdateNameTag(key,c,headScreen,footScreen,item.IsBot,item.Distance)
-                -- Header frame: dynamic per-frame update (fills, corner fills, scale with name)
-                g_masterahsanyt_ESPUpdateHeaderFrame(key,headScreen,footScreen,opt.Name==true,item.IsBot)
-
-                -- All visible skeletons refresh with the current camera; no round-robin delay.
-                g_masterahsanyt_ESPUpdateSkeleton(key, c, pc, opt.Skeleton == true, item.IsBot)
-                g_masterahsanyt_ShotESP.BuildStage[key]=math.min(5,buildStage+1)
-
-            end
-        end
-    end
-    g_masterahsanyt_ESPPrune(active,alive)
-end
 
 -- One pending render chain. Menu refreshes invalidate/wake it rather than
 -- drawing synchronously multiple times in the same frame.
-local g_masterahsanyt_ESPRunnerToken={}
-if type(_G.__MasterShotESPCleanup) == "function" then pcall(_G.__MasterShotESPCleanup) end
-_G.__MasterShotESPRunner=g_masterahsanyt_ESPRunnerToken
-_G.__MasterShotESPCleanup=g_masterahsanyt_ESPResetWidgets
-local g_masterahsanyt_ESPDiagnostics={Updates=0,Errors=0,LastError=nil}
-_G.g_masterahsanyt_ESPDiagnostics=g_masterahsanyt_ESPDiagnostics
-local g_masterahsanyt_ESPTicker=nil
-pcall(function() g_masterahsanyt_ESPTicker=require("common.time_ticker") end)
-local g_masterahsanyt_ESPTick
-local function g_masterahsanyt_ESPSchedule(delay)
+local g_UXOfficial_ESPRunnerToken={}
+if type(_G.__UXOfficialShotESPCleanup) == "function" then pcall(_G.__UXOfficialShotESPCleanup) end
+_G.__UXOfficialShotESPRunner=g_UXOfficial_ESPRunnerToken
+_G.__UXOfficialShotESPCleanup=g_UXOfficial_ESPResetWidgets
+local g_UXOfficial_ESPDiagnostics={Updates=0,Errors=0,LastError=nil}
+_G.g_UXOfficial_ESPDiagnostics=g_UXOfficial_ESPDiagnostics
+local g_UXOfficial_ESPTicker=nil
+pcall(function() g_UXOfficial_ESPTicker=require("common.time_ticker") end)
+local g_UXOfficial_ESPTick
+local function g_UXOfficial_ESPSchedule(delay)
     delay=ESPShared.SafeNumber(delay,0.50,0.001,0.50)
-    if _G.__MasterShotESPRunner~=g_masterahsanyt_ESPRunnerToken then return end
-    if not g_masterahsanyt_ESPTicker or not g_masterahsanyt_ESPTicker.AddTimerOnce then
-        g_masterahsanyt_ESPDiagnostics.LastError="common.time_ticker.AddTimerOnce unavailable"
+    if _G.__UXOfficialShotESPRunner~=g_UXOfficial_ESPRunnerToken then return end
+    if not g_UXOfficial_ESPTicker or not g_UXOfficial_ESPTicker.AddTimerOnce then
+        g_UXOfficial_ESPDiagnostics.LastError="common.time_ticker.AddTimerOnce unavailable"
         return
     end
-    local serial=(g_masterahsanyt_ESPRunnerToken.Serial or 0)+1
-    g_masterahsanyt_ESPRunnerToken.Serial=serial
-    g_masterahsanyt_ESPRunnerToken.Due=g_masterahsanyt_ESPNow()+delay
-    local ok, err=pcall(g_masterahsanyt_ESPTicker.AddTimerOnce,delay,function()
-        if _G.__MasterShotESPRunner~=g_masterahsanyt_ESPRunnerToken
-            or g_masterahsanyt_ESPRunnerToken.Serial~=serial then return end
-        g_masterahsanyt_ESPRunnerToken.Due=nil
-        g_masterahsanyt_ShotESP.TimerClock=g_masterahsanyt_ShotESP.TimerClock+delay
-        g_masterahsanyt_ESPTick()
+    local serial=(g_UXOfficial_ESPRunnerToken.Serial or 0)+1
+    g_UXOfficial_ESPRunnerToken.Serial=serial
+    g_UXOfficial_ESPRunnerToken.Due=g_UXOfficial_ESPNow()+delay
+    local ok, err=pcall(g_UXOfficial_ESPTicker.AddTimerOnce,delay,function()
+        if _G.__UXOfficialShotESPRunner~=g_UXOfficial_ESPRunnerToken
+            or g_UXOfficial_ESPRunnerToken.Serial~=serial then return end
+        g_UXOfficial_ESPRunnerToken.Due=nil
+        g_UXOfficial_ShotESP.TimerClock=g_UXOfficial_ShotESP.TimerClock+delay
+        g_UXOfficial_ESPTick()
     end)
     if not ok or err==false then
-        g_masterahsanyt_ESPRunnerToken.Due=nil
-        g_masterahsanyt_ESPDiagnostics.Errors=g_masterahsanyt_ESPDiagnostics.Errors+1
-        g_masterahsanyt_ESPDiagnostics.LastError=tostring(err)
+        g_UXOfficial_ESPRunnerToken.Due=nil
+        g_UXOfficial_ESPDiagnostics.Errors=g_UXOfficial_ESPDiagnostics.Errors+1
+        g_UXOfficial_ESPDiagnostics.LastError=tostring(err)
     end
 end
-g_masterahsanyt_ESPTick=function()
-    local token=g_masterahsanyt_ESPRunnerToken
-    if _G.__MasterShotESPRunner~=token then return end
-    local now=g_masterahsanyt_ESPNow()
-    local profiling=_G.g_masterahsanyt_MasterShotESP.Profile and os and type(os.clock)=="function"
+g_UXOfficial_ESPTick=function()
+    local token=g_UXOfficial_ESPRunnerToken
+    if _G.__UXOfficialShotESPRunner~=token then return end
+    local now=g_UXOfficial_ESPNow()
+    local profiling=_G.g_UXOfficial_UXOfficialShotESP.Profile and os and type(os.clock)=="function"
     local callbackStarted=profiling and os.clock() or nil
     ESPShared.Frame.Begin(now)
     local F=_G.LunarFeatures
-    if F then F.TimerClock=g_masterahsanyt_ShotESP.TimerClock end
-    if not token.RenderDue or now>=token.RenderDue-0.000001 or (token.LastRenderClock and now<token.LastRenderClock) then
-        local previous=g_masterahsanyt_ESPDiagnostics.LastTickSeconds
-        if previous and now>previous then g_masterahsanyt_ESPDiagnostics.UpdateHz=1/(now-previous) end
-        g_masterahsanyt_ESPDiagnostics.LastTickSeconds=now
-        local started=profiling and os.clock() or nil
-        local ok,err=pcall(g_masterahsanyt_ESPUpdate)
-        g_masterahsanyt_ESPDiagnostics.LastUpdateOK=ok
-        g_masterahsanyt_ESPDiagnostics.Updates=g_masterahsanyt_ESPDiagnostics.Updates+1
-        if not ok then
-            g_masterahsanyt_ESPDiagnostics.Errors=g_masterahsanyt_ESPDiagnostics.Errors+1
-            g_masterahsanyt_ESPDiagnostics.LastError=tostring(err)
-        end
-        if started then
-            local elapsed=os.clock()-started
-            g_masterahsanyt_ESPDiagnostics.LastUpdateCPUSeconds=elapsed
-            g_masterahsanyt_ESPDiagnostics.MaxUpdateCPUSeconds=math.max(elapsed,g_masterahsanyt_ESPDiagnostics.MaxUpdateCPUSeconds or 0)
-        end
-        local o=_G.g_masterahsanyt_ESPOptions or {}
-        local enabled=_G.g_masterahsanyt_MasterShotESP.Enabled
-        local detailed=enabled and (o.Name or o.Line or o.Box or o.Health or o.Distance or o.Skeleton)
-        local interval=tonumber(_G.g_masterahsanyt_MasterShotESP.UpdateInterval) or 1/60
-        if not detailed then interval=enabled and o.Counter and math.max(0.05,tonumber(_G.g_masterahsanyt_MasterShotESP.ScanInterval) or 0.35) or 0.50 end
-        if interval~=interval or math.abs(interval)==math.huge or interval<=0 then interval=1/60 end
-        token.LastRenderClock=now
-        token.RenderDue=now+math.max(0.001,interval)
-    end
-    if profiling then g_masterahsanyt_ESPDiagnostics.LastPumpCPUSeconds=0 end
+    if F then F.TimerClock=g_UXOfficial_ShotESP.TimerClock end
+    if profiling then g_UXOfficial_ESPDiagnostics.LastPumpCPUSeconds=0 end
     if F and F.Pump and not F.Token.Stopped then
         local pumpStarted=profiling and os.clock() or nil
         local ok,err=pcall(F.Pump,now)
         if not ok then F.Error("Scheduler",err) end
         if pumpStarted then
             local elapsed=os.clock()-pumpStarted
-            g_masterahsanyt_ESPDiagnostics.LastPumpCPUSeconds=elapsed
-            g_masterahsanyt_ESPDiagnostics.MaxPumpCPUSeconds=math.max(elapsed,g_masterahsanyt_ESPDiagnostics.MaxPumpCPUSeconds or 0)
+            g_UXOfficial_ESPDiagnostics.LastPumpCPUSeconds=elapsed
+            g_UXOfficial_ESPDiagnostics.MaxPumpCPUSeconds=math.max(elapsed,g_UXOfficial_ESPDiagnostics.MaxPumpCPUSeconds or 0)
         end
     end
     ESPShared.Frame.Finish()
-    local after=g_masterahsanyt_ESPNow()
-    local interval=math.max(0.001,token.RenderDue-after)
+    local after=g_UXOfficial_ESPNow()
+    local interval=0.50
     if F and F.NextInterval and not F.Token.Stopped then interval=math.min(interval,F.NextInterval(after)) end
-    g_masterahsanyt_ESPSchedule(interval)
+    g_UXOfficial_ESPSchedule(interval)
     if callbackStarted then
         local elapsed=os.clock()-callbackStarted
-        g_masterahsanyt_ESPDiagnostics.LastCallbackCPUSeconds=elapsed
-        g_masterahsanyt_ESPDiagnostics.MaxCallbackCPUSeconds=math.max(elapsed,g_masterahsanyt_ESPDiagnostics.MaxCallbackCPUSeconds or 0)
-        g_masterahsanyt_ESPDiagnostics.TotalCallbackCPUSeconds=(g_masterahsanyt_ESPDiagnostics.TotalCallbackCPUSeconds or 0)+elapsed
-        g_masterahsanyt_ESPDiagnostics.CallbackSamples=(g_masterahsanyt_ESPDiagnostics.CallbackSamples or 0)+1
+        g_UXOfficial_ESPDiagnostics.LastCallbackCPUSeconds=elapsed
+        g_UXOfficial_ESPDiagnostics.MaxCallbackCPUSeconds=math.max(elapsed,g_UXOfficial_ESPDiagnostics.MaxCallbackCPUSeconds or 0)
+        g_UXOfficial_ESPDiagnostics.TotalCallbackCPUSeconds=(g_UXOfficial_ESPDiagnostics.TotalCallbackCPUSeconds or 0)+elapsed
+        g_UXOfficial_ESPDiagnostics.CallbackSamples=(g_UXOfficial_ESPDiagnostics.CallbackSamples or 0)+1
     end
 end
 
 
-_G.g_masterahsanyt_MasterShotESPForceRefresh = function()
-    if _G.__MasterShotESPRunner~=g_masterahsanyt_ESPRunnerToken then return end
-    g_masterahsanyt_ESPRunnerToken.RenderDue=nil
-    g_masterahsanyt_ShotESP.LastScanClock = -999.0
-    g_masterahsanyt_ShotESP.LastTransformClock = -999.0
-    local due=g_masterahsanyt_ESPRunnerToken.Due
-    if not due or due-g_masterahsanyt_ESPNow()>0.002 then g_masterahsanyt_ESPSchedule(0.001) end
+_G.g_UXOfficial_UXOfficialShotESPForceRefresh = function()
+    if _G.__UXOfficialShotESPRunner~=g_UXOfficial_ESPRunnerToken then return end
+    g_UXOfficial_ESPRunnerToken.RenderDue=nil
+    g_UXOfficial_ShotESP.LastScanClock = -999.0
+    g_UXOfficial_ShotESP.LastTransformClock = -999.0
+    local due=g_UXOfficial_ESPRunnerToken.Due
+    if not due or due-g_UXOfficial_ESPNow()>0.002 then g_UXOfficial_ESPSchedule(0.001) end
 end
 
 -- Managed feature state. Source settings are data, never loaded as executable Lua.
@@ -4160,13 +3345,19 @@ do
     settings.AimSpeed=number(settings.AimSpeed,100,120,100)
     settings.AimTarget=number(settings.AimTarget,1,3,1)
     settings.AimEnabled=settings.AimEnabled==true
+    settings.WallEnabled=settings.WallEnabled==true
+    settings.WallVisible=number(settings.WallVisible,1,7,1)
+    settings.WallOccluded=number(settings.WallOccluded,1,7,2)
     settings.Aim2Enabled=settings.Aim2Enabled==true
     settings.MortarEnabled=settings.MortarEnabled==true
-    -- Discard values retained by older hot-reloaded copies.
-    settings.WallEnabled=nil;settings.WallVisible=nil;settings.WallOccluded=nil
-    _G.g_Botmater_ESPOptions=nil;_G.g_Botmater_MasterShotESP=nil
-    local paths=g_masterahsanyt_ESPSettingsPaths()
-    for i,path in ipairs(paths) do paths[i]=path:gsub("MASTERPIECE_UMG_ESP_settings.lua$","MASTERAHSAN_FEATURES_V3_settings.lua") end
+    settings.MagicEnabled=settings.MagicEnabled==true
+    settings.AimCircle=number(settings.AimCircle,120,240,120)
+    _G.g_Botmater_ESPOptions=_G.g_Botmater_ESPOptions or {}
+    for _,key in ipairs({"Name","Line","Health","Distance","Skeleton","EnemyCounter"}) do
+        if _G.g_Botmater_ESPOptions[key]==nil then _G.g_Botmater_ESPOptions[key]=false end
+    end
+    local paths=g_UXOfficial_ESPSettingsPaths()
+    for i,path in ipairs(paths) do paths[i]=path:gsub("UXOfficial_UMG_ESP_settings.lua$","UXOfficial_FEATURES_V3_settings.lua") end
     if io and io.open then
         for _,path in ipairs(paths) do
             local ok,file=pcall(io.open,path,"r")
@@ -4175,7 +3366,7 @@ do
                 pcall(function() file:close() end)
                 if readOK and type(payload)=="string" then
                     F.SettingsReadPath=path
-                    for _,key in ipairs({"AimEnabled","IpadEnabled","Aim2Enabled","MortarEnabled"}) do
+                    for _,key in ipairs({"AimEnabled","WallEnabled","IpadEnabled","Aim2Enabled","MortarEnabled","MagicEnabled"}) do
                         local val=payload:match("%f[%w_]"..key.."%s*=%s*(%a+)")
                         if val=="true" or val=="false" then
                             if key=="IpadEnabled" then _G.LexusConfig.IpadView=val=="true" else settings[key]=val=="true" end
@@ -4185,24 +3376,32 @@ do
                         local val=payload:match("%f[%w_]"..key.."%s*=%s*([%d%.%-]+)")
                         if val then settings[key]=number(val,key=="IpadFOV" and 90 or (key=="AimSpeed" and 100 or 1),key=="AimTarget" and 3 or 120,settings[key]) end
                     end
-                    for _,key in ipairs({"Name","Line","Box","Health","Distance","Skeleton","Counter"}) do
-                        local val=payload:match("%f[%w_]V2_"..key.."%s*=%s*(%a+)")
-                        if val=="true" or val=="false" then _G.g_masterahsanyt_ESPOptions[key]=val=="true" end
+                    for _,key in ipairs({"AimCircle"}) do
+                        local val=payload:match("%f[%w_]"..key.."%s*=%s*([%d%.%-]+)")
+                        if val then settings[key]=number(val,120,240,120) end
+                    end
+                    for _,key in ipairs({"WallVisible","WallOccluded"}) do
+                        local val=payload:match("%f[%w_]"..key.."%s*=%s*([%d%.%-]+)")
+                        if val then settings[key]=number(val,1,7,settings[key]) end
+                    end
+                    for _,key in ipairs({"Name","Line","Health","Distance","Skeleton","EnemyCounter"}) do
+                        local val=payload:match("%f[%w_]V1_"..key.."%s*=%s*(%a+)")
+                        if val=="true" or val=="false" then _G.g_Botmater_ESPOptions[key]=val=="true" end
                     end
                     break
                 end
             end
         end
     end
-    if not F.SettingsReadPath and g_masterahsanyt_ESPLoadedSettingsPath then
-        F.SettingsReadPath=g_masterahsanyt_ESPLoadedSettingsPath:gsub("MASTERPIECE_UMG_ESP_settings%.lua$","MASTERAHSAN_FEATURES_V3_settings.lua")
+    if not F.SettingsReadPath and g_UXOfficial_ESPLoadedSettingsPath then
+        F.SettingsReadPath=g_UXOfficial_ESPLoadedSettingsPath:gsub("UXOfficial_UMG_ESP_settings%.lua$","UXOfficial_FEATURES_V3_settings.lua")
     end
     if settings.Aim2Enabled then settings.AimEnabled=false end
     _G.LexusState.CustomTextData.IpadViewFOV=settings.IpadFOV
     F.Now=function()
         local now=nil
         pcall(function()
-            local world=g_masterahsanyt_ESPWorld()
+            local world=g_UXOfficial_ESPWorld()
             if world and GameplayStaticsESP and GameplayStaticsESP.GetRealTimeSeconds then now=GameplayStaticsESP.GetRealTimeSeconds(world) end
         end)
         return tonumber(now) or F.TimerClock
@@ -4210,13 +3409,13 @@ do
     F.Save=function(force)
         if not F.Dirty or not io or not io.open then return end
         local lines={"return {", "  IpadEnabled = "..tostring(_G.LexusConfig.IpadView==true)..","}
-        for _,key in ipairs({"AimEnabled","Aim2Enabled","MortarEnabled","IpadFOV","AimSpeed","AimTarget"}) do lines[#lines+1]="  "..key.." = "..tostring(settings[key]).."," end
-        for _,key in ipairs({"Name","Line","Box","Health","Distance","Skeleton","Counter"}) do lines[#lines+1]="  V2_"..key.." = "..tostring(_G.g_masterahsanyt_ESPOptions[key]==true).."," end
+        for _,key in ipairs({"AimEnabled","WallEnabled","Aim2Enabled","MortarEnabled","IpadFOV","AimSpeed","AimTarget","WallVisible","WallOccluded","MagicEnabled","AimCircle"}) do lines[#lines+1]="  "..key.." = "..tostring(settings[key]).."," end
+        for _,key in ipairs({"Name","Line","Health","Distance","Skeleton","EnemyCounter"}) do lines[#lines+1]="  V1_"..key.." = "..tostring(_G.g_Botmater_ESPOptions[key]==true).."," end
         lines[#lines+1]="}"
         local payload=table.concat(lines,"\n")
         local savePaths=F.SettingsReadPath and {F.SettingsReadPath} or paths
         for _,path in ipairs(savePaths) do
-            local wrote,reason,atomic=g_masterahsanyt_ESPWriteSettings(path,payload)
+            local wrote,reason,atomic=g_UXOfficial_ESPWriteSettings(path,payload)
             if wrote then
                 F.SettingsReadPath=path;F.Dirty=false;F.Diagnostics.LastSaveOK=true;F.Diagnostics.LastSavePath=path;F.Diagnostics.AtomicSave=atomic
                 return true
@@ -4230,13 +3429,13 @@ do
     F.SetIpad=function(enabled)
         _G.LexusConfig.IpadView=enabled==true or enabled==1
         _G.LexusState.CustomTextData.IpadViewFOV=settings.IpadFOV
-        pcall(g_masterahsanyt_ApplyiPadView)
+        pcall(g_UXOfficial_ApplyiPadView)
         F.MarkDirty(true)
     end
     F.SetIpadFOV=function(value)
         settings.IpadFOV=number(value,90,120,120)
         _G.LexusState.CustomTextData.IpadViewFOV=settings.IpadFOV
-        pcall(g_masterahsanyt_ApplyiPadView)
+        pcall(g_UXOfficial_ApplyiPadView)
         F.MarkDirty()
     end
     F.SetAimSpeed=function(value)
@@ -4252,6 +3451,22 @@ do
             data.AimTouchScopeSpeed=settings.AimSpeed
         end
         F.MarkDirty()
+    end
+    F.SetAimCircle=function(value)
+        local nextValue=number(value,120,240,120)
+        if settings.AimCircle==nextValue then return end
+        settings.AimCircle=nextValue
+        if F.CircleHUD then F.CircleHUD.Request() end
+        F.MarkDirty();if F.Wake then F.Wake() end
+    end
+    F.SetMagic=function(value)
+        settings.MagicEnabled=value==true or value==1
+        if F.Magic then
+            if not settings.MagicEnabled then F.Magic.Stop() end
+            F.Magic.Due=0
+        end
+        if F.CircleHUD then F.CircleHUD.Request() end
+        F.MarkDirty(true);if F.Wake then F.Wake() end
     end
     F.SetAimTarget=function(value) settings.AimTarget=number(value,1,3,1);F.MarkDirty(true) end
     -- ItemBase supports caller-owned event keys. Both native switches subscribe
@@ -4292,18 +3507,40 @@ do
         if F.Wake then F.Wake() end
     end
 
-    -- Single, unchanged ESP V2 option group.
-    local v2Keys={"Name","Line","Box","Health","Distance","Skeleton","Counter"}
-    local v2Valid={Name=true,Line=true,Box=true,Health=true,Distance=true,Skeleton=true,Counter=true}
+    F.RefreshWallSettings=function()
+        if EventSystem and type(EventSystem.postEvent)=="function" then
+            local ok,err=pcall(EventSystem.postEvent,EventSystem,-14050701,3)
+            if not ok then F.Error("Wall.SettingsRefresh",err) end
+        end
+    end
+    F.SetWall=function(enabled)
+        local changed=settings.WallEnabled~=(enabled==true or enabled==1)
+        settings.WallEnabled=enabled==true or enabled==1
+        if not settings.WallEnabled and F.Wall then F.Wall.Stop() end
+        F.MarkDirty(true)
+        if changed then F.RefreshWallSettings() end
+        if F.Wake then F.Wake() end
+    end
+    F.SetWallColor=function(key,value)
+        if key~="WallVisible" and key~="WallOccluded" then return false end
+        local v=number(value,1,7,settings[key])
+        if settings[key]==v then return true end
+        settings[key]=v
+        if F.Wall then F.Wall.UpdateColors() end
+        F.MarkDirty(true)
+        F.RefreshWallSettings()
+        if settings.WallEnabled and F.Wake then F.Wake() end
+        return true
+    end
+    local v1Keys={"Name","Line","Health","Distance","Skeleton","EnemyCounter"}
+    local v1Valid={Name=true,Line=true,Health=true,Distance=true,Skeleton=true,EnemyCounter=true}
     F.ESPSettingsEventType=-14050701
     F.ESPSettingsEventID=2
     local function commitESP(changed)
-        if not changed then
-            if F.Dirty then return F.Save(true) end
-            return true
-        end
+        if not changed then if F.Dirty then return F.Save(true) end;return true end
+        if F.V1 then F.V1.Refresh();F.V1Due=0 end
         F.MarkDirty(true)
-        _G.g_masterahsanyt_MasterShotESPForceRefresh()
+        if F.Wake then F.Wake() end
         if EventSystem and type(EventSystem.postEvent)=="function" then
             local ok,err=pcall(EventSystem.postEvent,EventSystem,F.ESPSettingsEventType,F.ESPSettingsEventID)
             if not ok then F.Error("ESP.SettingsRefresh",err) end
@@ -4311,26 +3548,23 @@ do
         return true
     end
     F.SetESP=function(version,key,value)
-        if version~=2 or not v2Valid[key] then return false end
+        if version~=1 or not v1Valid[key] then return false end
         local on=value==true or value==1
-        local options=_G.g_masterahsanyt_ESPOptions
-        local changed=options[key]~=on
-        if changed then options[key]=on end
+        local changed=(_G.g_Botmater_ESPOptions[key]==true)~=on
+        _G.g_Botmater_ESPOptions[key]=on
         return commitESP(changed)
     end
     F.GetESPAll=function(version)
-        if version~=2 then return false end
-        local options=_G.g_masterahsanyt_ESPOptions
-        for _,key in ipairs(v2Keys) do if options[key]~=true then return false end end
+        if version~=1 then return false end
+        for _,key in ipairs(v1Keys) do if _G.g_Botmater_ESPOptions[key]~=true then return false end end
         return true
     end
     F.SetESPAll=function(version,value)
-        if version~=2 then return false end
-        local options=_G.g_masterahsanyt_ESPOptions
-        local on=value==true or value==1
-        local changed=false
-        for _,key in ipairs(v2Keys) do
-            if options[key]~=on then options[key]=on;changed=true end
+        if version~=1 then return false end
+        local changed=false;local on=value==true or value==1
+        for _,key in ipairs(v1Keys) do
+            changed=changed or (_G.g_Botmater_ESPOptions[key]==true)~=on
+            _G.g_Botmater_ESPOptions[key]=on
         end
         return commitESP(changed)
     end
@@ -4351,15 +3585,20 @@ do
         class.__LunarBulkSwitchV7=true
         return true
     end
-    F.SetV2=function(key,value) return F.SetESP(2,key,value) end
+    F.SetV1=function(key,value) return F.SetESP(1,key,value) end
     F.Error=function(area,err)
         F.Diagnostics.Errors=F.Diagnostics.Errors+1
         F.Diagnostics.LastError=area..": "..tostring(err)
     end
     _G.__LunarFeaturesCleanup=function()
         F.Token.Stopped=true
+        if ESPShared.Events.UnbindAll then ESPShared.Events.UnbindAll() end
+        if F.V1 then F.V1.Reset() end
+        if F.Wall then F.Wall.Stop() end
         if F.Aim2 then F.Aim2.Stop() end
         if F.Mortar then F.Mortar.Stop() end
+        if F.Magic then F.Magic.Stop() end
+        if F.CircleHUD then F.CircleHUD.Stop() end
     end
 end
 
@@ -4619,7 +3858,7 @@ _G.AimTouch = function()
         
         local centerX = viewportSize.X * 0.5
         local centerY = viewportSize.Y * 0.5
-        local FOV_RADIUS = (fovVal / 100.0) * (viewportSize.X / 2.0)
+        local FOV_RADIUS = _G.LunarFeatures.CircleRadiusPixels(pc,"aim")
         
         local bestTarget = nil
         local bestScore = 99999999 
@@ -4825,6 +4064,1564 @@ end
 _G.LunarFeatures.Aim={Tick=_G.AimTouch}
 end
 
+-- Preserve the reference's DrawDyeing/Highlight/IdeaOutline settings and cadence.
+-- Deduplicate mesh identities; do not assume the game leaves material flags alone.
+do
+    local F=_G.LunarFeatures
+    local valid=g_UXOfficial_ESPValid
+    local classes={}
+    for _,name in ipairs({"SkeletalMeshComponent","StaticMeshComponent"}) do
+        local ok,value=pcall(import,name)
+        if ok and value then classes[#classes+1]=value end
+    end
+    local W={Meshes={},Pawns={},LastTick=-999,LastCleanup=-999,CleanupInterval=1/60,ConsoleWorld=nil,Applied=0}
+    F.Wall=W
+    local properties={
+        {"SetDrawDyeing","bDrawDyeing"},{"SetDrawHighlight","bDrawHighlight"},
+        {"SetDrawIdeaOutline","bDrawIdeaOutline"},{"SetRenderCustomDepth","bRenderCustomDepth"}
+    }
+    local function calls(vis,occ)
+        return {
+            {"SetDrawDyeing",true},{"SetDrawDyeingMode",1},{"SetVisibleDyeingColor",vis},{"SetOccludedDyeingColor",occ},
+            {"SetDyeingColorFadeDistance",99999.0},{"SetDyeingColorMinMaxDistance",0.0,99999.0},
+            {"SetDrawHighlight",true},{"OverrideHighlightColor",vis},{"SetHighlightCanBeOccluded",false},
+            {"SetDrawIdeaOutline",true},{"SetIdeaOutlineNew",true},{"SetIdeaOutlineOcclusionHighlight",true},
+            {"OverrideIdeaOutlineColor",vis},{"SetIdeaOutlineOcclusionColor",occ},{"OverrideIdeaOutlineThickness",20.0},
+            {"SetIdeaOverrideOutlineAndOcclusion",true},{"SetRenderCustomDepth",true},{"SetCustomDepthStencilValue",255}
+        }
+    end
+    -- Wall shader colors retain the working intensity 100 and alpha 100.
+    -- Slot 6 uses the supplied saffron RGB (100,1,0); slot 7 is red.
+    local palette={{100,0,35},{100,100,100},{0,100,100},{0,100,0},
+        {100,100,0},{100,1,0},{100,0,0}}
+    W.Palette=palette
+    local colorCalls
+    W.UpdateColors=function()
+        local a=palette[F.Settings.WallVisible] or palette[1]
+        local b=palette[F.Settings.WallOccluded] or palette[2]
+        local vis=g_UXOfficial_ESPColor(a[1],a[2],a[3],100)
+        local occ=g_UXOfficial_ESPColor(b[1],b[2],b[3],100)
+        colorCalls=calls(vis,occ)
+        W.LastTick=-999
+    end
+    W.UpdateColors()
+    local function invoke(mesh,call)
+        local method=mesh[call[1]]
+        if not method then return end
+        if call[3]~=nil then method(mesh,call[2],call[3]) else method(mesh,call[2]) end
+    end
+    local function restore(mesh,state)
+        if not valid(mesh) then return end
+        for _,pair in ipairs(properties) do
+            pcall(function() if mesh[pair[1]] then mesh[pair[1]](mesh,state[pair[2]]==true) end end)
+        end
+    end
+    W.Stop=function()
+        for mesh,state in pairs(W.Meshes) do restore(mesh,state) end
+        W.Meshes={};W.Pawns={}
+        W.LastTick=-999;W.LastCleanup=-999
+    end
+    local function relevant(pawn,myLocation,maxRange,pc)
+        local entry=ESPShared.GetFrameRecord(pawn)
+        return entry.Alive and ESPShared.InRange(entry,myLocation,maxRange)
+            and pc and ESPShared.ProbeActor(pc,pawn).OnScreen
+    end
+    W.Cleanup=function(myLocation,maxRange,pc)
+        for pawn,meshes in pairs(W.Pawns) do
+            if not relevant(pawn,myLocation,maxRange,pc) then
+                for mesh in pairs(meshes) do
+                    local state=W.Meshes[mesh]
+                    if state then restore(mesh,state);W.Meshes[mesh]=nil end
+                end
+                W.Pawns[pawn]=nil
+            end
+        end
+    end
+    local function apply(mesh,pawn,seen)
+        if not valid(mesh) or seen[mesh] then return end
+        seen[mesh]=true
+        local original=W.Meshes[mesh]
+        if not original then
+            original={}
+            for _,pair in ipairs(properties) do pcall(function() original[pair[2]]=mesh[pair[2]]==true end) end
+            W.Meshes[mesh]=original
+        end
+        if original.Pawn and original.Pawn~=pawn then
+            local old=W.Pawns[original.Pawn]
+            if old then old[mesh]=nil;if next(old)==nil then W.Pawns[original.Pawn]=nil end end
+        end
+        original.Pawn=pawn
+        local owned=W.Pawns[pawn]
+        if not owned then owned={};W.Pawns[pawn]=owned end
+        owned[mesh]=true
+        -- Each protected setter is attempted independently. An unavailable optional
+        -- extension does not prevent other reference rendering modes from applying.
+        for _,call in ipairs(colorCalls) do
+            local ok,err=pcall(invoke,mesh,call)
+            if not ok then F.Error("Wall."..call[1],err) end
+        end
+        W.Applied=W.Applied+1
+    end
+    W.Tick=function(now,me,pc)
+        if not F.Settings.WallEnabled then return end
+        now=now or F.Now()
+        me=me or g_UXOfficial_ESPGetLocalCharacter()
+        pc=pc or g_UXOfficial_ESPGetController()
+        if not valid(me) or not valid(pc) then W.Stop() return end
+        local maxRange=tonumber(_G.g_UXOfficial_UXOfficialShotESP.MaxRangeMeters) or 450.0
+        if maxRange~=maxRange or maxRange<=0 or maxRange==math.huge then maxRange=450.0 end
+        local myLocation=ESPShared.GetFrameRecord(me).Location
+        if now<W.LastCleanup or now-W.LastCleanup>=W.CleanupInterval-0.000001 then
+            W.Cleanup(myLocation,maxRange,pc);W.LastCleanup=now
+        end
+        if now>=W.LastTick and now-W.LastTick<0.30-0.000001 then return end
+        W.LastTick=now
+        local world=g_UXOfficial_ESPWorld()
+        if world~=W.ConsoleWorld then
+            local ok=pcall(function()
+                if not world or not UKismetSystemLibrary.ExecuteConsoleCommand then return end
+                for _,command in ipairs({"r.EnableDrawDyeingColor 1","r.CustomDepth 3","r.IdeaOutline.Enable 1","r.Highlight.Enable 1"}) do
+                    UKismetSystemLibrary.ExecuteConsoleCommand(world,command)
+                end
+            end)
+            if ok and world then W.ConsoleWorld=world end
+        end
+        local pawns=ESPShared.GetFramePawns()
+        if not pawns then return end
+        local seen={}
+        local myTeam=me.TeamID or 0
+        for _,pawn in pairs(pawns) do
+            if valid(pawn) and pawn~=me and pawn.TeamID~=myTeam and relevant(pawn,myLocation,maxRange,pc) then
+                pcall(function() apply(pawn.Mesh,pawn,seen) end)
+                local avatar=nil
+                pcall(function()
+                    avatar=pawn.CharacterAvatarComp2_BP
+                    if not avatar and pawn.getAvatarComponent2 then avatar=pawn:getAvatarComponent2() end
+                end)
+                if avatar and avatar.GetMeshCompBySlot then
+                    for slot=0,7 do pcall(function() apply(avatar:GetMeshCompBySlot(slot),pawn,seen) end) end
+                end
+                for _,class in ipairs(classes) do
+                    pcall(function()
+                        if not pawn.GetComponentsByClass then return end
+                        local components=pawn:GetComponentsByClass(class)
+                        if components then for i=0,components:Num()-1 do apply(components:Get(i),pawn,seen) end end
+                    end)
+                end
+                pcall(function()
+                    local weapon=pawn.GetCurrentWeapon and pawn:GetCurrentWeapon()
+                    if valid(weapon) then apply(weapon.Mesh,pawn,seen) end
+                end)
+            end
+        end
+        for mesh,state in pairs(W.Meshes) do
+            if not seen[mesh] then
+                restore(mesh,state);W.Meshes[mesh]=nil
+                local owned=W.Pawns[state.Pawn]
+                if owned then owned[mesh]=nil;if next(owned)==nil then W.Pawns[state.Pawn]=nil end end
+            end
+        end
+    end
+    _G.StartWallhack=function() F.SetWall(true) end
+    _G.StopWallhack=function() F.SetWall(false) end
+end
+
+do
+_G.g_Botmater_ESPOptions = _G.g_Botmater_ESPOptions or {
+    Name = false,
+    Line = false,
+    Health = false,
+    Distance = false,
+    EnemyCounter = false,
+    Skeleton = false,
+}
+if _G.g_Botmater_ESPOptions.Skeleton==nil then _G.g_Botmater_ESPOptions.Skeleton=false end
+
+_G.g_Botmater_UXOfficialShotESP = _G.g_Botmater_UXOfficialShotESP or {
+    Enabled = true,
+    MaxRangeMeters = 300.0,
+    ScanInterval = 0.05,
+    UpdateInterval = 1/60,
+    TransformInterval = 0.033,
+    MaxRendered = 10,
+    TracerThickness = 1.0,
+    NameGap = 2.0,
+    NameFontSize = 9,
+    DistanceFontSize = 10,
+    DistanceBelowFeet = 14,
+}
+-- ESP V1 owns its visuals, including the transferred skeleton.
+
+local g_Botmater_ShotESP = {
+    Skeletons={},BoneMeshes={},BoneActors={},BoneNameCache={},BonePoints={},
+    Canvas = nil,
+    Enemies = {},
+    Lines = {},
+    Names = {},
+    LastScanClock = -999.0,
+    LastTransformClock = -999.0,
+    LastWorld = nil,
+    CanvasScaleX = 1.0,
+    CanvasScaleY = 1.0,
+    CanvasOffsetX = 0.0,
+    CanvasOffsetY = 0.0,
+    LastPawn=nil,
+    LastController=nil,
+    Active={},
+    Alive={},
+    LastProjected={},
+    RealCount = 0,
+    BotCount = 0,
+}
+
+local V2 = _G.FVector2D
+if not V2 then pcall(function() V2 = import("Vector2D") end) end
+local LinearColor = _G.FLinearColor
+if not LinearColor then pcall(function() LinearColor = import("LinearColor") end) end
+local SlateBlueprintLibrary = nil
+pcall(function() SlateBlueprintLibrary = import("SlateBlueprintLibrary") end)
+local WidgetLayoutLibrary = nil
+pcall(function() WidgetLayoutLibrary = import("WidgetLayoutLibrary") end)
+
+local function g_Botmater_ESPV2(x, y)
+    if V2 then return V2(x, y) end
+    return {X = x, Y = y}
+end
+
+local function g_Botmater_ESPColor(r, g, b, a)
+    if LinearColor then return LinearColor(r, g, b, a or 1.0) end
+    return {R=r, G=g, B=b, A=a or 1.0}
+end
+
+local COLOR_REAL_VIS_RED          = g_Botmater_ESPColor(1.00, 0.00, 0.00, 1.00)
+local COLOR_BOT_VIS_CYAN          = g_Botmater_ESPColor(0.10, 1.00, 1.00, 1.00)
+
+local COLOR_TEXT_WHITE            = g_Botmater_ESPColor(1.00, 1.00, 1.00, 1.00)
+local COLOR_TEXT_BLACK            = g_Botmater_ESPColor(0.00, 0.00, 0.00, 1.00)
+
+
+local CACHE_COUNTER_PLAYER_BG   = g_Botmater_ESPColor(0.07, 0.008, 0.008, 1.0)
+local CACHE_COUNTER_BOT_BG      = g_Botmater_ESPColor(0.008, 0.07, 0.07, 1.0)
+local CACHE_COUNTER_PLAYER_TEXT = g_Botmater_ESPColor(1.0,0.86,0.84,1.0)
+local CACHE_COUNTER_BOT_TEXT    = g_Botmater_ESPColor(0.82,1.0,1.0,1.0)
+
+
+local COLOR_HP = {
+    RealText=g_Botmater_ESPColor(1.0,0.86,0.84,1.0),
+    BotText=g_Botmater_ESPColor(0.82,1.0,1.0,1.0),
+    RealMid=g_Botmater_ESPColor(0.78,0.0,0.0,1.0),
+    RealLow=g_Botmater_ESPColor(0.55,0.0,0.0,1.0),
+    BotMid=g_Botmater_ESPColor(0.075,0.75,0.75,1.0),
+    BotLow=g_Botmater_ESPColor(0.055,0.55,0.55,1.0),
+    RealBG=g_Botmater_ESPColor(0.06,0.005,0.005,0.75),
+    BotBG=g_Botmater_ESPColor(0.005,0.06,0.06,0.75)}
+
+-- Ensure old in-memory options do not retain the tiny shipped label fonts.
+_G.g_Botmater_UXOfficialShotESP.NameFontSize=math.max(12,tonumber(_G.g_Botmater_UXOfficialShotESP.NameFontSize) or 12)
+_G.g_Botmater_UXOfficialShotESP.DistanceFontSize=math.max(12,tonumber(_G.g_Botmater_UXOfficialShotESP.DistanceFontSize) or 12)
+
+local function g_Botmater_ESPGetColors(isBot)
+    if isBot then
+        return COLOR_BOT_VIS_CYAN, COLOR_HP.BotText
+    else
+        return COLOR_REAL_VIS_RED, COLOR_HP.RealText
+    end
+end
+
+local function g_Botmater_ESPValid(obj)
+    if not obj then return false end
+    local ok, valid = pcall(function() return slua.isValid(obj) end)
+    return ok and valid == true
+end
+
+local function g_Botmater_ESPNow() return _G.LunarFeatures.Now() end
+
+local function g_Botmater_ESPWorld()
+    local w = nil
+    pcall(function() if slua and slua.getWorld then w = slua.getWorld() end end)
+    return w
+end
+
+local function g_Botmater_ESPGetController() return g_UXOfficial_ESPGetController() end
+local function g_Botmater_ESPGetLocalCharacter() return g_UXOfficial_ESPGetLocalCharacter() end
+
+local function g_Botmater_ESPGetPlayerState(character)
+    if not g_Botmater_ESPValid(character) then return nil end
+    local ps = nil
+    pcall(function()
+        if character.GetPlayerStateSafety then ps = character:GetPlayerStateSafety() end
+    end)
+    if not g_Botmater_ESPValid(ps) then
+        pcall(function() if character.GetPlayerState then ps = character:GetPlayerState() end end)
+    end
+    if not g_Botmater_ESPValid(ps) then
+        pcall(function() ps = character.PlayerState end)
+    end
+    return g_Botmater_ESPValid(ps) and ps or nil
+end
+
+local function g_Botmater_ESPNormalizeName(value)
+    if value == nil or value == false then return nil end
+    local ok, text = pcall(tostring, value)
+    if not ok or not text then return nil end
+    text = text:gsub("^%s+", ""):gsub("%s+$", "")
+    if text == "" or text == "nil" or text == "None" or text == "NULL" then return nil end
+    return text
+end
+
+local function g_Botmater_ESPResolvePlayerName(character)
+    if not g_Botmater_ESPValid(character) then return nil end
+    local name = nil
+    local function take(value)
+        if not name then name = g_Botmater_ESPNormalizeName(value) end
+    end
+    pcall(function() if character.GetPlayerNameSafety then take(character:GetPlayerNameSafety()) end end)
+    pcall(function() if not name and character.GetPlayerName then take(character:GetPlayerName()) end end)
+    pcall(function() if not name then take(character.PlayerName) end end)
+    pcall(function() if not name then take(character.NickName) end end)
+    if not name then
+        local ps = g_Botmater_ESPGetPlayerState(character)
+        if ps then
+            pcall(function() if ps.GetPlayerName then take(ps:GetPlayerName()) end end)
+            pcall(function() if not name then take(ps.PlayerName) end end)
+            pcall(function() if not name then take(ps.PlayerNamePrivate) end end)
+            pcall(function() if not name then take(ps.NickName) end end)
+        end
+    end
+    return name
+end
+
+local function g_Botmater_ESPGetPlayerKey(c) return g_UXOfficial_ESPGetPlayerKey(c) end
+
+local function g_Botmater_ESPGetTeamID(character)
+    if not g_Botmater_ESPValid(character) then return nil end
+    local id = nil
+    pcall(function() if character.GetTeamID then id = character:GetTeamID() end end)
+    if id == nil then pcall(function() id = character.TeamID end) end
+    if id == nil then
+        local ps = g_Botmater_ESPGetPlayerState(character)
+        if ps then
+            pcall(function() if ps.GetTeamID then id = ps:GetTeamID() end end)
+            if id == nil then pcall(function() id = ps.TeamID end) end
+        end
+    end
+    return id
+end
+
+local function g_Botmater_ESPGetHealthPct(character)
+    if not g_Botmater_ESPValid(character) then return 1.0 end
+    local hp, maxHp = nil, nil
+    pcall(function() hp = character.Health end)
+    if type(hp) ~= "number" then pcall(function() hp = character.HP end) end
+    pcall(function() maxHp = character.MaxHealth end)
+    if type(maxHp) ~= "number" then pcall(function() maxHp = character.MaxHP end) end
+    if not ESPShared.Finite(hp) then return 1.0 end
+    if not ESPShared.Finite(maxHp) or maxHp <= 0 then maxHp = 100 end
+    local pct = hp / maxHp
+    if pct < 0 then pct = 0 end
+    if pct > 1 then pct = 1 end
+    return pct
+end
+
+local function g_Botmater_ESPGetHealthColor(pct,isBot)
+    pct = tonumber(pct) or 1.0
+    if pct >= 0.75 then return isBot and COLOR_BOT_VIS_CYAN or COLOR_REAL_VIS_RED
+    elseif pct >= 0.50 then return isBot and COLOR_HP.BotMid or COLOR_HP.RealMid
+    else return isBot and COLOR_HP.BotLow or COLOR_HP.RealLow end
+end
+
+local function g_Botmater_ESPIsBot(c)
+    g_Botmater_ShotESP._BotCache=g_Botmater_ShotESP._BotCache or {}
+    return g_UXOfficial_ESPIsBot(c,g_UXOfficial_ESPGetPlayerKey(c),g_Botmater_ShotESP._BotCache,_G.LunarFeatures.Now())
+end
+
+-- Deferred cleanup owns widgets only, never an actor, key or player name.
+-- Admission is stopped well below the hard limit while native cleanup fails.
+local V1Cleanup={Items={},Members={},Count=0,Cursor=1,Due=0,Limit=512,AdmissionLimit=128}
+function V1Cleanup.Try(widget)
+    if not g_Botmater_ESPValid(widget) then return true end
+    local hidden,accepted=pcall(function() return widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end)
+    if not hidden or accepted==false then pcall(function() widget:SetRenderOpacity(0) end) end
+    local ok,result=pcall(function() return widget:RemoveFromParent() end)
+    if not ok or result==false then return false end
+    local checked,parent=pcall(function() return widget:GetParent() end)
+    return not checked or parent==nil
+end
+function V1Cleanup.Retire(widget)
+    if not widget then return true end
+    if V1Cleanup.Members[widget] then return true end
+    if V1Cleanup.Try(widget) then return true end
+    if V1Cleanup.Count>=V1Cleanup.Limit then return false end
+    V1Cleanup.Count=V1Cleanup.Count+1
+    V1Cleanup.Items[V1Cleanup.Count]=widget
+    V1Cleanup.Members[widget]=true
+    return true
+end
+function V1Cleanup.Pump(now)
+    if V1Cleanup.Count==0 then return end
+    if now>=V1Cleanup.Due-0.05 and now<V1Cleanup.Due then return end
+    V1Cleanup.Due=now+0.05
+    local budget=math.min(8,V1Cleanup.Count)
+    while budget>0 and V1Cleanup.Count>0 do
+        budget=budget-1
+        local i=V1Cleanup.Cursor
+        if i>V1Cleanup.Count then i=1 end
+        local widget=V1Cleanup.Items[i]
+        if V1Cleanup.Try(widget) then
+            V1Cleanup.Members[widget]=nil
+            V1Cleanup.Items[i]=V1Cleanup.Items[V1Cleanup.Count]
+            V1Cleanup.Items[V1Cleanup.Count]=nil
+            V1Cleanup.Count=V1Cleanup.Count-1
+            V1Cleanup.Cursor=i
+        else
+            V1Cleanup.Cursor=i+1
+        end
+    end
+end
+ESPWidgetPool.V1.Remove=V1Cleanup.Retire
+
+local function g_Botmater_ESPDestroyWidgetData(data)
+    if not data then return true end
+    if ESPWidgetPool.Release(data) then return true end
+    return V1Cleanup.Retire(data.Widget or data.Container)
+end
+
+local g_Botmater_SkeletonClear, g_Botmater_SkeletonHide
+local function g_Botmater_ESPResetWidgets()
+    ESPShared.Frame.V1CanvasChecked=false
+    ESPWidgetPool.V1.Enabled=false
+    if g_Botmater_SkeletonClear then
+        for key in pairs(g_Botmater_ShotESP.Skeletons) do g_Botmater_SkeletonClear(key) end
+    end
+    for _,registry in ipairs({g_Botmater_ShotESP.Lines,g_Botmater_ShotESP.Names}) do
+        for key,data in pairs(registry) do
+            if g_Botmater_ESPDestroyWidgetData(data) then registry[key]=nil end
+        end
+    end
+    g_Botmater_ShotESP.Canvas=nil
+    g_Botmater_ShotESP.RootUI=nil
+    g_Botmater_ShotESP.Enemies={}
+    g_Botmater_ShotESP._BotCache={}
+    g_Botmater_ShotESP.Active={}
+    g_Botmater_ShotESP.Alive={}
+    g_Botmater_ShotESP.LastProjected={}
+    g_Botmater_ShotESP.RealCount=0;g_Botmater_ShotESP.BotCount=0
+    g_Botmater_ShotESP.LastScanClock=-999
+    g_Botmater_ShotESP.LastTransformClock=-999
+    g_Botmater_ShotESP.LastPawn=nil;g_Botmater_ShotESP.LastController=nil
+    g_Botmater_ShotESP.CanvasScaleX=1;g_Botmater_ShotESP.CanvasScaleY=1
+    g_Botmater_ShotESP.CanvasOffsetX=0;g_Botmater_ShotESP.CanvasOffsetY=0
+    g_Botmater_ShotESP.TransformReady=false
+    g_Botmater_ShotESP.TransformW=nil;g_Botmater_ShotESP.TransformH=nil
+    ESPWidgetPool.Flush(ESPWidgetPool.V1)
+    ESPWidgetPool.V1.Enabled=true
+end
+
+local function g_Botmater_ESPGetCanvas()
+    -- Compare the current HUD identity; native validity alone does not mean
+    -- that a retained canvas still belongs to the visible HUD.
+    local frame=ESPShared.Frame
+    if frame.Active and frame.V1CanvasChecked then
+        return g_Botmater_ESPValid(g_Botmater_ShotESP.Canvas) and g_Botmater_ShotESP.Canvas or nil
+    end
+    local root
+    pcall(function()
+        local ui=require("GameLua.Mod.BaseMod.Common.UI.InGameUITools")
+        if ui and ui.GetMainControlBaseUI then root=ui.GetMainControlBaseUI() end
+    end)
+    if not g_Botmater_ESPValid(root) then
+        if g_Botmater_ShotESP.Canvas then g_Botmater_ESPResetWidgets() end
+        return nil
+    end
+    local canvas
+    pcall(function()
+        if g_Botmater_ESPValid(root.CanvasPanel_0) then canvas=root.CanvasPanel_0
+        elseif g_Botmater_ESPValid(root.CanvasPanel_42) then canvas=root.CanvasPanel_42 end
+    end)
+    if not g_Botmater_ESPValid(canvas) then
+        if g_Botmater_ShotESP.Canvas then g_Botmater_ESPResetWidgets() end
+        return nil
+    end
+    if g_Botmater_ShotESP.Canvas~=canvas or g_Botmater_ShotESP.RootUI~=root then
+        g_Botmater_ESPResetWidgets()
+        g_Botmater_ShotESP.Canvas=canvas;g_Botmater_ShotESP.RootUI=root
+    end
+    if frame.Active then frame.V1CanvasChecked=true end
+    return canvas
+end
+
+local function g_Botmater_ESPViewport(pc) return g_UXOfficial_ESPViewport(pc) end
+
+local function g_Botmater_ESPGetCanvasLocalSize()
+    local canvas = g_Botmater_ESPGetCanvas()
+    if not g_Botmater_ESPValid(canvas) then return nil, nil end
+    local cw, ch = nil, nil
+    pcall(function()
+        local geo = canvas:GetCachedGeometry()
+        if not geo then return end
+        local size = nil
+        if geo.GetLocalSize then size = geo:GetLocalSize()
+        elseif SlateBlueprintLibrary and SlateBlueprintLibrary.GetLocalSize then size = SlateBlueprintLibrary.GetLocalSize(geo) end
+        if size and ESPShared.Finite(size.X) and ESPShared.Finite(size.Y) and size.X > 1 and size.Y > 1 then
+            cw, ch = tonumber(size.X), tonumber(size.Y)
+        end
+    end)
+    return cw, ch
+end
+
+local function g_Botmater_ESPUpdateCanvasTransform(pc)
+    local state=g_Botmater_ShotESP
+    local canvas=g_Botmater_ESPGetCanvas()
+    if not g_Botmater_ESPValid(canvas) then return false end
+    local width,height=ESPShared.ViewSize(pc)
+    local sameViewport=state.TransformW==width and state.TransformH==height
+    local calibrated=false
+    pcall(function()
+        local geo=canvas:GetCachedGeometry()
+        if SlateBlueprintLibrary and SlateBlueprintLibrary.AbsoluteToLocal and geo then
+            local p0=SlateBlueprintLibrary.AbsoluteToLocal(geo,g_Botmater_ESPV2(0,0))
+            local p1=SlateBlueprintLibrary.AbsoluteToLocal(geo,g_Botmater_ESPV2(100,100))
+            if p0 and p1 and ESPShared.Finite(p0.X) and ESPShared.Finite(p0.Y)
+                and ESPShared.Finite(p1.X) and ESPShared.Finite(p1.Y)
+                and math.abs(p0.X)<1e7 and math.abs(p0.Y)<1e7
+                and p1.X>p0.X and p1.Y>p0.Y
+                and p1.X-p0.X<10000 and p1.Y-p0.Y<10000 then
+                state.CanvasScaleX=(p1.X-p0.X)/100
+                state.CanvasScaleY=(p1.Y-p0.Y)/100
+                state.CanvasOffsetX=p0.X;state.CanvasOffsetY=p0.Y
+                calibrated=true
+            end
+        end
+    end)
+    -- A transient missing geometry sample must not toggle coordinate systems.
+    if not calibrated and state.TransformReady and sameViewport then return true end
+    if not calibrated then
+        local scale=1
+        pcall(function()
+            if WidgetLayoutLibrary and WidgetLayoutLibrary.GetViewportScale then
+                local s=WidgetLayoutLibrary.GetViewportScale(pc)
+                if ESPShared.Finite(s) and s>=0.01 and s<=100 then scale=s end
+            end
+        end)
+        state.CanvasScaleX=1/scale;state.CanvasScaleY=1/scale
+        state.CanvasOffsetX=0;state.CanvasOffsetY=0
+    end
+    state.TransformReady=true;state.TransformW=width;state.TransformH=height
+    return true
+end
+
+local function g_Botmater_ESPSetFont(widget,size) g_UXOfficial_ESPSetFont(widget,size,0) end
+local function g_Botmater_ESPSetTextColor(widget,color) g_UXOfficial_ESPSetTextColor(widget,color) end
+
+local function g_Botmater_ESPCreateLine(color)
+    if V1Cleanup.Count>=V1Cleanup.AdmissionLimit then return nil end
+    local canvas = g_Botmater_ESPGetCanvas()
+    if not g_Botmater_ESPValid(canvas) then return nil end
+    local pooled=true and ESPWidgetPool.Take(ESPWidgetPool.V1,"Line",canvas)
+    if pooled then
+        local ok=pcall(function() pooled.Widget:SetBrushColor(color) end)
+        if ok then pooled.Visible=false;return pooled end
+        V1Cleanup.Retire(pooled.Widget)
+    end
+    local border = nil
+    pcall(function() border = CGame:NewObjectFromPath("/Script/UMG.Border", canvas) end)
+    if not g_Botmater_ESPValid(border) then return nil end
+    pcall(function()
+        border:SetBrushColor(color)
+        border:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+        border:SetRenderTransformPivot(g_Botmater_ESPV2(0.0, 0.5))
+    end)
+    local slot = nil
+    pcall(function() slot = canvas:AddChildToCanvas(border) end)
+    if not slot then g_Botmater_ESPDestroyWidgetData({Widget=border}) return nil end
+    pcall(function() slot:SetAutoSize(false) slot:SetZOrder(30) end)
+    local data={Widget=border, Slot=slot, Visible=true}
+    if true then ESPWidgetPool.Tag(ESPWidgetPool.V1,"Line",canvas,data) end
+    return data
+end
+
+local function g_Botmater_ESPDrawLine(...) return g_UXOfficial_ESPDrawLine(...) end
+
+local function g_Botmater_ESPHide(data)
+    if data and g_Botmater_ESPValid(data.Widget) then
+        if data.Visible ~= false then
+            pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end)
+            data.Visible = false
+        end
+    end
+end
+
+
+-- Skeleton uses V1's existing candidates, frame transforms and widget pool.
+-- There is no additional actor scan, visibility query or timer.
+g_Botmater_SkeletonHide=function(key)
+    local group=g_Botmater_ShotESP.Skeletons[key]
+    if group then for _,line in pairs(group) do g_Botmater_ESPHide(line) end end
+end
+
+g_Botmater_SkeletonClear=function(key)
+    local state=g_Botmater_ShotESP
+    local group=state.Skeletons[key]
+    local pending=false
+    if group then
+        for i,line in pairs(group) do
+            if g_Botmater_ESPDestroyWidgetData(line) then group[i]=nil
+            else g_Botmater_ESPHide(line);pending=true end
+        end
+    end
+    if not pending then state.Skeletons[key]=nil end
+    state.BoneMeshes[key]=nil;state.BoneActors[key]=nil
+    state.BoneNameCache[key]=nil;state.BonePoints[key]=nil
+end
+
+local function g_Botmater_ESPUpdateSkeleton(key,character,pc,enabled,isBot)
+    local state=g_Botmater_ShotESP
+    if not enabled then g_Botmater_SkeletonClear(key);return end
+    local mesh
+    pcall(function()mesh=character.Mesh or (character.GetMesh and character:GetMesh())end)
+    if not g_Botmater_ESPValid(mesh) then g_Botmater_SkeletonHide(key);return end
+    if state.BoneMeshes[key]~=mesh or state.BoneActors[key]~=character then
+        state.BoneMeshes[key]=mesh;state.BoneActors[key]=character
+        state.BoneNameCache[key]={};state.BonePoints[key]={}
+    end
+    local group=state.Skeletons[key]
+    if not group then group={};state.Skeletons[key]=group end
+    local color=g_Botmater_ESPGetColors(isBot)
+    local colorKey=isBot and 'B' or 'P'
+    for i=1,#g_UXOfficial_ESPBoneLinks do
+        local line=group[i]
+        if line and (line.Broken or not g_Botmater_ESPValid(line.Widget) or not g_Botmater_ESPValid(line.Slot)) then
+            if g_Botmater_ESPDestroyWidgetData(line) then group[i]=nil;line=nil end
+        end
+        if not line and (state.VisualBuildRemaining or 0)>0 then
+            state.VisualBuildRemaining=state.VisualBuildRemaining-1
+            line=g_Botmater_ESPCreateLine(color);group[i]=line
+        end
+        if line and line.ColorKey~=colorKey then
+            local ok=pcall(function()line.Widget:SetBrushColor(color)end)
+            if ok then line.ColorKey=colorKey end
+        end
+    end
+    -- A frame that has exhausted the shared construction budget does not
+    -- query bones for actors whose skeleton has no drawable lines yet.
+    if next(group)==nil then return end
+    local points,cache=state.BonePoints[key],state.BoneNameCache[key]
+    for id,names in pairs(g_UXOfficial_ESPBones) do
+        points[id]=g_UXOfficial_ESPBoneScreen(pc,mesh,id,names,cache,state)
+    end
+    local ankle=points.la or points.ra
+    local height=(points.head and ankle) and math.abs(ankle.Y-points.head.Y) or 360
+    local thickness=math.max(1,math.min(2.8,height*.0028))
+    for i,link in ipairs(g_UXOfficial_ESPBoneLinks) do
+        local line=group[i]
+        if line then
+            local a,b=points[link[1]],points[link[2]]
+            if a and b then g_Botmater_ESPDrawLine(line,a.X,a.Y,b.X,b.Y,thickness)
+            else g_Botmater_ESPHide(line) end
+        end
+    end
+end
+
+local function g_Botmater_ESPCreateNameTag(isBot)
+    if V1Cleanup.Count>=V1Cleanup.AdmissionLimit then return nil end
+    local canvas = g_Botmater_ESPGetCanvas()
+    if not g_Botmater_ESPValid(canvas) then return nil end
+    local pooled=ESPWidgetPool.Take(ESPWidgetPool.V1,"NameV1",canvas)
+    if pooled then
+        local mainColor,textColor=g_Botmater_ESPGetColors(isBot)
+        local ok=pcall(function()
+            pooled.BottomLine:SetBrushColor(mainColor)
+            pooled.BottomLine:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed)
+            pooled.HealthBg:SetBrushColor(isBot and COLOR_HP.BotBG or COLOR_HP.RealBG)
+            pooled.HealthFill:SetBrushColor(mainColor)
+        end)
+        if not ok then V1Cleanup.Retire(pooled.Widget);pooled=nil end
+        if pooled then
+            g_Botmater_ESPSetTextColor(pooled.Text,textColor)
+            g_Botmater_ESPSetTextColor(pooled.DistanceText,textColor)
+            g_Botmater_ESPSetFont(pooled.Text,tonumber(_G.g_Botmater_UXOfficialShotESP.NameFontSize) or 9)
+            g_Botmater_ESPSetFont(pooled.DistanceText,tonumber(_G.g_Botmater_UXOfficialShotESP.DistanceFontSize) or 10)
+            pooled.IsBot=isBot;pooled.Visible=false;pooled.LastHealthPct=-1
+        end
+        if pooled then return pooled end
+    end
+
+    local container = nil
+    pcall(function() container = CGame:NewObjectFromPath("/Script/UMG.CanvasPanel", canvas) end)
+    if not g_Botmater_ESPValid(container) then return nil end
+
+    local bottomLine = nil
+    pcall(function() bottomLine = CGame:NewObjectFromPath("/Script/UMG.Border", container) end)
+    local nameText = nil
+    pcall(function() nameText = CGame:NewObjectFromPath("/Script/UMG.TextBlock", container) end)
+    local distanceText = nil
+    pcall(function() distanceText = CGame:NewObjectFromPath("/Script/UMG.TextBlock", container) end)
+
+    local healthBarBg = nil
+    pcall(function() healthBarBg = CGame:NewObjectFromPath("/Script/UMG.Border", container) end)
+    local healthBarFill = nil
+    pcall(function() healthBarFill = CGame:NewObjectFromPath("/Script/UMG.Border", container) end)
+
+    if not g_Botmater_ESPValid(bottomLine)
+        or not g_Botmater_ESPValid(nameText)
+        or not g_Botmater_ESPValid(distanceText)
+        or not g_Botmater_ESPValid(healthBarBg)
+        or not g_Botmater_ESPValid(healthBarFill) then
+        g_Botmater_ESPDestroyWidgetData({Widget=container})
+        return nil
+    end
+
+    local mainColor,textColor=g_Botmater_ESPGetColors(isBot)
+    local background=isBot and COLOR_HP.BotBG or COLOR_HP.RealBG
+
+    pcall(function()
+        container:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+        bottomLine:SetBrushColor(mainColor)
+        bottomLine:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed)
+        nameText:SetText("")
+        distanceText:SetText("")
+        nameText:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+        distanceText:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+        if nameText.SetJustification then nameText:SetJustification(1) end
+        if distanceText.SetJustification then distanceText:SetJustification(1) end
+        healthBarBg:SetBrushColor(background)
+        healthBarBg:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+        healthBarFill:SetBrushColor(mainColor)
+        healthBarFill:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+    end)
+
+    g_Botmater_ESPSetTextColor(nameText, textColor)
+    g_Botmater_ESPSetTextColor(distanceText, textColor)
+    g_Botmater_ESPSetFont(nameText, tonumber(_G.g_Botmater_UXOfficialShotESP.NameFontSize) or 9)
+    g_Botmater_ESPSetFont(distanceText, tonumber(_G.g_Botmater_UXOfficialShotESP.DistanceFontSize) or 10)
+
+    local lineSlot, nameSlot, distanceSlot, mainSlot = nil, nil, nil, nil
+    local healthBgSlot, healthFillSlot = nil, nil
+    pcall(function() lineSlot = container:AddChildToCanvas(bottomLine) end)
+    pcall(function() healthBgSlot = container:AddChildToCanvas(healthBarBg) end)
+    pcall(function() healthFillSlot = container:AddChildToCanvas(healthBarFill) end)
+    pcall(function() nameSlot = container:AddChildToCanvas(nameText) end)
+    pcall(function() distanceSlot = container:AddChildToCanvas(distanceText) end)
+    pcall(function() mainSlot = canvas:AddChildToCanvas(container) end)
+
+    if not lineSlot or not nameSlot or not distanceSlot or not mainSlot or not healthBgSlot or not healthFillSlot then
+        g_Botmater_ESPDestroyWidgetData({Widget=container})
+        return nil
+    end
+
+    pcall(function()
+        lineSlot:SetAutoSize(false) lineSlot:SetAlignment(g_Botmater_ESPV2(0.0, 0.0)) lineSlot:SetZOrder(1)
+        healthBgSlot:SetAutoSize(false) healthBgSlot:SetAlignment(g_Botmater_ESPV2(0.0, 0.0)) healthBgSlot:SetZOrder(1)
+        healthFillSlot:SetAutoSize(false) healthFillSlot:SetAlignment(g_Botmater_ESPV2(0.0, 0.0)) healthFillSlot:SetZOrder(2)
+        nameSlot:SetAutoSize(true) nameSlot:SetAlignment(g_Botmater_ESPV2(0.5, 0.5)) nameSlot:SetZOrder(3)
+        distanceSlot:SetAutoSize(true) distanceSlot:SetAlignment(g_Botmater_ESPV2(0.5, 0.5)) distanceSlot:SetZOrder(3)
+        mainSlot:SetAutoSize(false) mainSlot:SetZOrder(35)
+    end)
+
+    local data={
+        Widget       = container,
+        BottomLine   = bottomLine,
+        HealthBg     = healthBarBg,
+        HealthFill   = healthBarFill,
+        Text         = nameText,
+        DistanceText = distanceText,
+        LineSlot     = lineSlot,
+        HealthBgSlot = healthBgSlot,
+        HealthFillSlot = healthFillSlot,
+        TextSlot     = nameSlot,
+        DistanceSlot = distanceSlot,
+        Slot         = mainSlot,
+        IsBot        = isBot,
+        Visible      = true,
+        LastDistValue = nil,
+        LastDistLabel = nil,
+        LastHealthPct = -1,
+    }
+    return ESPWidgetPool.Tag(ESPWidgetPool.V1,"NameV1",canvas,data)
+end
+
+local function g_Botmater_ESPUpdateNameTag(key, character, headScreen, footScreen, isBot, distance, healthPct, pc)
+    local showName     = _G.g_Botmater_ESPOptions.Name == true
+    local showDistance = _G.g_Botmater_ESPOptions.Distance == true
+    local showHealth = _G.g_Botmater_ESPOptions.Health == true
+
+    local data = g_Botmater_ShotESP.Names[key]
+    if not showName and not showDistance and not showHealth then
+        if data and g_Botmater_ESPValid(data.Widget) then
+            if data.Visible ~= false then
+                pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end)
+                data.Visible = false
+            end
+        end
+        return
+    end
+
+    if data and data.IsBot~=isBot then data.CachedName=nil end
+    local name = nil
+    if not showName then
+        name=""
+    elseif isBot then
+        name = "BOT"
+    else
+        name = data and data.CachedName or nil
+        if not name then
+            name = g_Botmater_ESPResolvePlayerName(character)
+            if data and name then data.CachedName = name end
+        end
+        if not name then name = showName and "UNKNOWN" or "" end
+    end
+
+    headScreen=headScreen or footScreen
+    if not headScreen then
+        if data and g_Botmater_ESPValid(data.Widget) then
+            if data.Visible ~= false then
+                pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end)
+                data.Visible = false
+            end
+        end
+        return
+    end
+
+    if not data or not g_Botmater_ESPValid(data.Widget) then
+        g_Botmater_ESPDestroyWidgetData(data)
+        data = g_Botmater_ESPCreateNameTag(isBot)
+        g_Botmater_ShotESP.Names[key] = data
+        if data then data.CachedName = name end
+    end
+    if not data then return end
+
+    if data.IsBot ~= isBot then
+        local mainColor,textColor=g_Botmater_ESPGetColors(isBot)
+        g_Botmater_ESPSetTextColor(data.Text,textColor)
+        g_Botmater_ESPSetTextColor(data.DistanceText,textColor)
+        local ok=pcall(function()
+            data.BottomLine:SetBrushColor(mainColor)
+            data.HealthBg:SetBrushColor(isBot and COLOR_HP.BotBG or COLOR_HP.RealBG)
+        end)
+        if ok then data.IsBot=isBot;data.LastHealthPct=nil end
+    end
+
+    local dist=math.floor(ESPShared.SafeNumber(distance,0,0,1e8)+0.5)
+    local distanceLabel
+    if data.LastDistValue ~= dist then
+        distanceLabel = string.format("%d m", dist)
+        data.LastDistValue = dist
+        data.LastDistLabel = distanceLabel
+    else
+        distanceLabel = data.LastDistLabel or string.format("%d m", dist)
+    end
+
+    local hp=ESPShared.SafeNumber(healthPct,1.0,0.0,1.0)
+    if hp < 0 then hp = 0 end
+    if hp > 1 then hp = 1 end
+    local healthChanged=data.LastHealthPct~=hp
+    if healthChanged then
+        local hpColor = g_Botmater_ESPGetHealthColor(hp,isBot)
+        pcall(function()
+            if data.HealthFill and g_Botmater_ESPValid(data.HealthFill) then
+                data.HealthFill:SetBrushColor(hpColor)
+            end
+        end)
+    end
+
+    local bottomLineH = 4.32
+    local baseFontSize=ESPShared.SafeNumber(_G.g_Botmater_UXOfficialShotESP.NameFontSize,12,1,96)
+    local baseBottomLineH = 3.6
+    local fontSize = baseFontSize * (bottomLineH / baseBottomLineH)
+    local paddingX    = 5.0
+    local paddingY    = 2.0
+    local nameHeight  = fontSize + paddingY * 2 + bottomLineH
+    local gap=ESPShared.SafeNumber(_G.g_Botmater_UXOfficialShotESP.NameGap,2,0,128)
+
+    local nameChars = #name
+    local textWidth = math.max(30.0, nameChars * (fontSize * 0.52))
+    local boxWidth  = math.max(50.0, textWidth + paddingX * 2)
+    local boxHeight = nameHeight
+
+    local LINE_UP_SHIFT = boxHeight * 0.25
+
+    local baseY = headScreen.Y - boxHeight - gap - math.abs((footScreen or headScreen).Y-headScreen.Y)*.06 - 4
+    local containerY = baseY - LINE_UP_SHIFT
+
+    local minX,minY,maxX,maxY=ESPShared.CanvasBounds(pc,g_Botmater_ShotESP)
+    boxWidth=math.min(boxWidth,math.max(1,maxX-minX-4))
+    local x=ESPShared.SafeNumber(headScreen.X-boxWidth*0.5,minX,minX,maxX-boxWidth)
+    containerY=ESPShared.SafeNumber(containerY,minY,minY,math.max(minY,maxY-boxHeight))
+
+    -- The meter label remains inside the HUD, including when feet are clipped.
+    local anchor=footScreen or headScreen
+    local df=ESPShared.SafeNumber(_G.g_Botmater_UXOfficialShotESP.DistanceFontSize,12,1,96)
+    local halfW=math.min(math.max(18,#distanceLabel*df*0.30),(maxX-minX)*0.49)
+    local halfH=math.min(df*0.7+2,(maxY-minY)*0.49)
+    local distAbsX=ESPShared.SafeNumber(anchor.X,headScreen.X,minX+halfW,maxX-halfW)
+    local distAbsY=ESPShared.SafeNumber(anchor.Y+math.max(ESPShared.SafeNumber(_G.g_Botmater_UXOfficialShotESP.DistanceBelowFeet,14,0,128),math.abs(anchor.Y-headScreen.Y)*.08+20),
+        minY+halfH,minY+halfH,maxY-halfH)
+    containerY=math.min(containerY,distAbsY-halfH)
+    local distanceY=distAbsY-containerY
+    local totalHeight=math.max(boxHeight,distanceY+halfH)
+
+    local needsPosUpdate = true
+    if data.LastBoxX and math.abs(x - data.LastBoxX) < 0.001
+       and math.abs(containerY - data.LastBoxY) < 0.001
+       and data.LastBoxW == boxWidth and data.LastDistanceY==distanceY then
+        needsPosUpdate = false
+    end
+
+    local shownName     = showName and name or ""
+    local shownDistance = showDistance and distanceLabel or ""
+
+    pcall(function()
+        if data.LastName ~= shownName then
+            data.Text:SetText(shownName)
+            data.LastName = shownName
+        end
+        if data.LastDistance ~= shownDistance then
+            data.DistanceText:SetText(shownDistance)
+            data.LastDistance = shownDistance
+        end
+    end)
+
+    local lineWidth=boxWidth*0.68
+    local lineOffsetX=(boxWidth-lineWidth)*0.5
+    local healthWidth=lineWidth*hp
+    if healthWidth<1 then healthWidth=0 end
+    local geometryChanged=data.GeometryWidth~=boxWidth or data.GeometryHeight~=boxHeight
+    if geometryChanged or healthChanged then
+        local ok=pcall(function()
+            if geometryChanged then
+                data.HealthBgSlot:SetPosition(g_Botmater_ESPV2(lineOffsetX,boxHeight-bottomLineH))
+                data.HealthBgSlot:SetSize(g_Botmater_ESPV2(lineWidth,bottomLineH))
+                data.HealthFillSlot:SetPosition(g_Botmater_ESPV2(lineOffsetX,boxHeight-bottomLineH))
+                data.TextSlot:SetPosition(g_Botmater_ESPV2(boxWidth*0.5,(boxHeight-bottomLineH)*0.5))
+            end
+            data.HealthFillSlot:SetSize(g_Botmater_ESPV2(healthWidth,bottomLineH))
+        end)
+        if ok then data.GeometryWidth=boxWidth;data.GeometryHeight=boxHeight;data.LastHealthPct=hp end
+    end
+    if needsPosUpdate then
+        local ok=pcall(function() data.Slot:SetPosition(g_Botmater_ESPV2(x,containerY)) end)
+        if ok then data.LastBoxX=x;data.LastBoxY=containerY;data.LastBoxW=boxWidth end
+    end
+    if data.LayoutW~=boxWidth or data.LayoutH~=totalHeight then
+        local ok=pcall(function() data.Slot:SetSize(g_Botmater_ESPV2(boxWidth,totalHeight)) end)
+        if ok then data.LayoutW=boxWidth;data.LayoutH=totalHeight end
+    end
+    local distX=distAbsX-x
+    if data.LastDistanceX~=distX or data.LastDistanceY~=distanceY then
+        local ok=pcall(function() data.DistanceSlot:SetPosition(g_Botmater_ESPV2(distX,distanceY)) end)
+        if ok then data.LastDistanceX=distX;data.LastDistanceY=distanceY end
+    end
+
+
+    if data.LastHealthVis~=showHealth then
+        local ok=pcall(function()
+            local visibility=showHealth and UEnums.ESlateVisibility.SelfHitTestInvisible or UEnums.ESlateVisibility.Collapsed
+            data.HealthBg:SetWidgetVisibility(visibility)
+            data.HealthFill:SetWidgetVisibility(visibility)
+        end)
+        if ok then data.LastHealthVis=showHealth end
+    end
+    if data.LastNameVis ~= showName then
+        local ok=pcall(function() data.Text:SetWidgetVisibility(showName and UEnums.ESlateVisibility.SelfHitTestInvisible or UEnums.ESlateVisibility.Collapsed) end)
+        if ok then data.LastNameVis=showName end
+    end
+    if data.LastDistVis ~= showDistance then
+        local ok=pcall(function() data.DistanceText:SetWidgetVisibility(showDistance and UEnums.ESlateVisibility.SelfHitTestInvisible or UEnums.ESlateVisibility.Collapsed) end)
+        if ok then data.LastDistVis=showDistance end
+    end
+
+    if data.Visible ~= true then
+        local ok=pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible) end)
+        if ok then data.Visible=true end
+    end
+
+    data.FinalX = x
+    data.FinalY = containerY
+    data.FinalW = boxWidth
+    data.FinalH = boxHeight
+    data.LineEndX = x + boxWidth * 0.5
+    data.LineEndY = containerY + (boxHeight - bottomLineH)
+end
+
+local function g_Botmater_ESPScanEnemies()
+    local pc = g_Botmater_ESPGetController()
+    local me = g_Botmater_ESPGetLocalCharacter()
+    if not pc or not me then
+        g_Botmater_ShotESP.Enemies = {}
+        g_Botmater_ShotESP.RealCount = 0
+        g_Botmater_ShotESP.BotCount = 0
+        return nil
+    end
+    local myLoc = ESPShared.GetFrameRecord(me).Location
+    if not myLoc then
+        g_Botmater_ShotESP.Enemies = {}
+        g_Botmater_ShotESP.RealCount = 0
+        g_Botmater_ShotESP.BotCount = 0
+        return pc
+    end
+    local myTeam = g_Botmater_ESPGetTeamID(me)
+
+    local list = {}
+    local realCount = 0
+    local botCount = 0
+    local pawns=ESPShared.GetFramePawns()
+    if not pawns then return pc end
+    if pawns then
+        for _, character in pairs(pawns) do
+            if character~=me and ESPShared.GetFrameRecord(character).Alive and ESPShared.Events.Counted(character) then
+                local team = g_Botmater_ESPGetTeamID(character)
+                if myTeam == nil or team == nil or tostring(team) ~= tostring(myTeam) then
+                    local loc = ESPShared.GetFrameRecord(character).Location
+                    local dist = ESPShared.DistanceMetersFrom(ESPShared.GetFrameRecord(character),myLoc)
+                    if dist <= (tonumber(_G.g_Botmater_UXOfficialShotESP.MaxRangeMeters) or 300.0) then
+                        local isBot = g_Botmater_ESPIsBot(character)
+                        local k = g_Botmater_ESPGetPlayerKey(character)
+                        if k then
+                            list[#list+1] = {Character=character, Key=k, IsBot=isBot, Distance=dist}
+                            if isBot then botCount = botCount + 1 else realCount = realCount + 1 end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local maxRendered = math.floor(ESPShared.SafeNumber(_G.g_Botmater_UXOfficialShotESP.MaxRendered,10,1,64))
+    if #list > maxRendered then
+        table.sort(list,function(a,b)
+            if a.Distance==b.Distance then return a.Key<b.Key end
+            return a.Distance<b.Distance
+        end)
+    end
+    g_Botmater_ShotESP.Enemies = list
+    g_Botmater_ShotESP.RealCount = realCount
+    g_Botmater_ShotESP.BotCount = botCount
+    return pc
+end
+
+local function g_Botmater_ESPPrune(active,alive)
+    alive=alive or active
+    for key in pairs(g_Botmater_ShotESP.Skeletons) do
+        if not active[key] then g_Botmater_SkeletonClear(key) end
+    end
+    for _,registry in ipairs({g_Botmater_ShotESP.Lines,g_Botmater_ShotESP.Names}) do
+        for key,data in pairs(registry) do
+            if not active[key] and g_Botmater_ESPDestroyWidgetData(data) then registry[key]=nil end
+        end
+    end
+    for key in pairs(g_Botmater_ShotESP._BotCache or {}) do if not alive[key] then g_Botmater_ShotESP._BotCache[key]=nil end end
+    for key in pairs(g_Botmater_ShotESP.LastProjected) do if not alive[key] then g_Botmater_ShotESP.LastProjected[key]=nil end end
+end
+
+ESPShared.Events.Clearers[#ESPShared.Events.Clearers+1]=function(actor)
+    ESPShared.Events.ClearIn(g_Botmater_ShotESP,g_Botmater_ESPPrune,actor)
+end
+
+local g_Botmater_EnemyCounter = {
+    Container = nil,
+    Slot = nil,
+    PlayerBG = nil,
+    BotBG = nil,
+    PlayerText = nil,
+    BotText = nil,
+    Width = 320.32,
+    Height = 33.6,
+    OffsetY = 22.5, -- If V2 counter is visible, shift V1 down to avoid overlap.
+    FontSize = 13,
+    FontScale = 1.2, -- Exact 20% glyph growth; native font Size is an integer.
+    _LastPlayers = -1,
+    _LastBots = -1,
+    _PosVec = nil,
+    _LastPosX = nil,
+    _LastPosY = nil,
+    CanvasCenterX = 0.0,
+    CanvasCenterY = 0.0,
+}
+
+local function g_Botmater_CounterTextColor(widget,color)
+    g_UXOfficial_ESPSetTextColor(widget,color)
+end
+
+local function g_Botmater_CounterCreate()
+    if V1Cleanup.Count>=V1Cleanup.AdmissionLimit then return false end
+    if g_Botmater_EnemyCounter.Container and slua.isValid(g_Botmater_EnemyCounter.Container) then return true end
+    local canvas=g_Botmater_ESPGetCanvas()
+    if not canvas or not g_Botmater_ESPValid(canvas) then return false end
+    local state=g_Botmater_EnemyCounter
+    if state.BuildCanvas and state.BuildCanvas~=canvas then
+        if state.BuildRoot then V1Cleanup.Retire(state.BuildRoot) end
+        state.BuildCoroutine=nil;state.BuildRoot=nil
+    end
+    if not state.BuildCoroutine then
+      state.BuildCanvas=canvas
+      state.BuildCoroutine=coroutine.create(function()
+        local container=CGame:NewObjectFromPath("/Script/UMG.CanvasPanel",canvas)
+        state.BuildRoot=container
+        container:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed)
+        local content=container
+        local made=1
+        local function admission()
+            if made>=24 then made=0;coroutine.yield() end
+            made=made+1
+        end
+        local function make(kind)
+            admission()
+            local widget=CGame:NewObjectFromPath("/Script/UMG."..kind,container)
+            assert(g_Botmater_ESPValid(widget));return widget
+        end
+        local function put(widget,x,y,w,h,z)
+            widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+            local slot=container:AddChildToCanvas(widget)
+            slot:SetAutoSize(false);slot:SetPosition(g_Botmater_ESPV2(x,y))
+            slot:SetSize(g_Botmater_ESPV2(w,h));slot:SetZOrder(z or 1)
+            return slot
+        end
+        local function rgb(r,g,b)
+            local function linear(v)if v<=.04045 then return v/12.92 end;return ((v+.055)/1.055)^2.4 end
+            return g_UXOfficial_ESPColor(linear(r),linear(g),linear(b),1)
+        end
+        local cream,teal,mint,white=rgb(.94,.92,.85),rgb(.015,.20,.25),rgb(0,.85,.67),rgb(1,1,1)
+        local function rect(x,y,w,h,color,z)
+            local border=make("Border");border:SetBrushColor(color);put(border,x,y,w,h,z);return border
+        end
+        local function pill(x,y,w,h,color,z,steps,bottom)
+            steps=steps or 12
+            local r=h*.5
+            for i=1,steps do
+                local dy=(i-.5)*h/steps-r
+                local inset=r-math.sqrt(math.max(0,r*r-dy*dy))
+                local fill=color
+                if bottom then
+                    local t=(i-.5)/steps
+                    fill=g_UXOfficial_ESPColor(color.R+(bottom.R-color.R)*t,color.G+(bottom.G-color.G)*t,color.B+(bottom.B-color.B)*t,1)
+                end
+                rect(x+inset,y+(i-1)*h/steps,w-2*inset,h/steps+.15,fill,z)
+            end
+        end
+        pill(200,3,40,40,rgb(.01,.12,.15),1,16,rgb(.005,.06,.08))
+        pill(0,1,209,44,white,5,32,rgb(.73,.72,.66))
+        pill(1.5,2.5,206,41,rgb(.97,.961,.937),6,32,rgb(.91,.89,.84))
+        pill(231,1,209,44,rgb(0,.40,.49),5,32,rgb(0,.24,.31))
+        pill(232.5,2.5,206,41,rgb(2/255,49/255,63/255),6,32,rgb(6/255,68/255,89/255))
+        for i=0,15 do
+            local a=-math.pi*.5+i*math.pi/8
+            pill(218.8+18*math.cos(a),21.8+18*math.sin(a),2.4,2.4,rgb(0,.83,.86),3,6)
+        end
+        pill(212,15,16,16,rgb(0,.73,.79),7,20)
+        pill(214,17,12,12,teal,8,16);pill(216,19,8,8,white,9,16)
+        for _,x in ipairs({198,204})do pill(x,22,2.2,2.2,rgb(.06,.68,.57),8,4)end
+        for _,x in ipairs({236,242})do pill(x,22,2.2,2.2,rgb(0,.83,.86),8,4)end
+        pill(12,9,30,30,rgb(0,.39,.33),7,32,rgb(0,.28,.25))
+        pill(23,15,8,8,white,9,12);pill(19,24,16,10,white,9,12)
+        pill(244,9,30,30,rgb(0,.14,.18),7,32)
+        pill(251,20,17,12,white,9,12)
+        rect(258,15,2,6,white,9);pill(256,12,6,6,white,9,4)
+        pill(254,24,3,3,teal,10,6);pill(262,24,3,3,teal,10,6)
+        local function text(value,x,w,color,size)
+            local t=make("TextBlock");t:SetText(value)
+            g_UXOfficial_ESPSetFont(t,size,0);g_UXOfficial_ESPSetTextColor(t,color)
+            if t.SetJustification then t:SetJustification(1) end
+            if t.SetAutoWrapText then t:SetAutoWrapText(false) end
+            -- Center the actual desired-size text box, including its height.
+            -- Both capsule layouts use the same cell sizes and font sizes.
+            local slot=put(t,x+w*.5,23,w,28,11)
+            slot:SetAlignment(g_Botmater_ESPV2(.5,.5));slot:SetAutoSize(true)
+            return t
+        end
+        text("PLAYER:",44,100,rgb(.01,.14,.15),22)
+        local players=text("0",148,42,rgb(0,.42,.34),22)
+        text("BOT:",275,100,white,22)
+        local bots=text("0",379,42,mint,22)
+        admission()
+        pcall(function()
+            local cache=CGame:NewObjectFromPath("/Script/UMG.InvalidationBox",canvas)
+            if g_Botmater_ESPValid(cache) and type(cache.SetCanCache)=="function" then
+                cache:AddChild(container);cache:SetCanCache(true);container=cache;state.BuildRoot=container
+            end
+        end)
+        container:SetRenderTransformPivot(g_Botmater_ESPV2(0,0))
+        container:SetRenderScale(g_Botmater_ESPV2(g_Botmater_EnemyCounter.Width/440,g_Botmater_EnemyCounter.Height/46))
+        local slot=canvas:AddChildToCanvas(container)
+        slot:SetAutoSize(false);slot:SetSize(g_Botmater_ESPV2(440,46));slot:SetZOrder(50)
+        content:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+        container:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+        g_Botmater_EnemyCounter.Container=container;g_Botmater_EnemyCounter.Slot=slot
+        g_Botmater_EnemyCounter.PlayerText=players;g_Botmater_EnemyCounter.BotText=bots
+        g_Botmater_EnemyCounter._LastPlayers=-1;g_Botmater_EnemyCounter._LastBots=-1
+      end)
+    end
+    local ok=coroutine.resume(state.BuildCoroutine)
+    if not ok then
+        if state.BuildRoot then V1Cleanup.Retire(state.BuildRoot) end
+        state.BuildCoroutine=nil;state.BuildRoot=nil;state.BuildCanvas=nil
+        return false
+    end
+    if coroutine.status(state.BuildCoroutine)=="dead" then
+        state.BuildCoroutine=nil;state.BuildRoot=nil;state.BuildCanvas=nil
+        return true
+    end
+    return false
+end
+
+
+local function g_Botmater_CounterUpdatePosition(pc)
+    local slot = g_Botmater_EnemyCounter.Slot
+    if not slot or not slua.isValid(slot) then return end
+    if not pc or not g_Botmater_ESPValid(pc) then return end
+
+    local canvasW, canvasH = g_Botmater_ESPGetCanvasLocalSize()
+    if not canvasW or not canvasH then
+        local vw, vh = g_Botmater_ESPViewport(pc)
+        if not vw or vw <= 200 then return end
+        local sx = g_Botmater_ShotESP.CanvasScaleX or 1.0
+        local sy = g_Botmater_ShotESP.CanvasScaleY or 1.0
+        local ox = g_Botmater_ShotESP.CanvasOffsetX or 0.0
+        local oy = g_Botmater_ShotESP.CanvasOffsetY or 0.0
+        canvasW = (vw * sx) - ox
+        canvasH = (vh * sy) - oy
+    end
+
+    if not canvasW or not canvasH then return end
+
+    local canvasCenterX = canvasW * 0.5
+    local canvasCenterY = g_Botmater_EnemyCounter.OffsetY
+
+
+    local x = canvasCenterX - g_Botmater_EnemyCounter.Width * 0.5
+    local y = canvasCenterY
+
+    g_Botmater_EnemyCounter.CanvasCenterX = canvasCenterX
+    g_Botmater_EnemyCounter.CanvasCenterY = canvasCenterY + g_Botmater_EnemyCounter.Height * 0.5
+
+    local lx, ly = g_Botmater_EnemyCounter._LastPosX, g_Botmater_EnemyCounter._LastPosY
+    if lx ~= nil and ly ~= nil and math.abs(lx - x) < 0.1 and math.abs(ly - y) < 0.1 then return end
+    g_Botmater_EnemyCounter._PosVec = g_Botmater_ESPV2(x, y)
+    local ok = pcall(function() slot:SetPosition(g_Botmater_EnemyCounter._PosVec) end)
+    if ok then
+        g_Botmater_EnemyCounter._LastPosX = x
+        g_Botmater_EnemyCounter._LastPosY = y
+    end
+end
+
+local function g_Botmater_GetLineOrigin(pc)
+    if _G.g_Botmater_ESPOptions.EnemyCounter then
+        g_Botmater_CounterUpdatePosition(pc)
+        return g_Botmater_ESPV2(g_Botmater_EnemyCounter.CanvasCenterX,g_Botmater_EnemyCounter.CanvasCenterY+g_Botmater_EnemyCounter.Height*0.5)
+    end
+    local width=g_Botmater_ESPGetCanvasLocalSize()
+    if not width then
+        local vw=g_Botmater_ESPViewport(pc)
+        width=(vw or 2400)*g_Botmater_ShotESP.CanvasScaleX+g_Botmater_ShotESP.CanvasOffsetX
+    end
+    local top=g_Botmater_EnemyCounter.OffsetY
+    return g_Botmater_ESPV2(width*0.5,top+g_Botmater_EnemyCounter.Height)
+end
+
+local function g_Botmater_CounterSetCounts(realCount, botCount)
+    realCount = tonumber(realCount) or 0
+    botCount = tonumber(botCount) or 0
+    if g_Botmater_EnemyCounter._LastPlayers ~= realCount
+        and g_Botmater_EnemyCounter.PlayerText and slua.isValid(g_Botmater_EnemyCounter.PlayerText) then
+        local ok, applied = pcall(function()
+            return g_Botmater_EnemyCounter.PlayerText:SetText(string.format("%d", realCount)) ~= false
+        end)
+        if ok and applied then g_Botmater_EnemyCounter._LastPlayers = realCount end
+    end
+    if g_Botmater_EnemyCounter._LastBots ~= botCount
+        and g_Botmater_EnemyCounter.BotText and slua.isValid(g_Botmater_EnemyCounter.BotText) then
+        local ok, applied = pcall(function()
+            return g_Botmater_EnemyCounter.BotText:SetText(string.format("%d", botCount)) ~= false
+        end)
+        if ok and applied then g_Botmater_EnemyCounter._LastBots = botCount end
+    end
+end
+
+local function g_Botmater_CounterStart(pc)
+    if not g_Botmater_CounterCreate() then return end
+    pcall(function()
+        g_Botmater_EnemyCounter.Container:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+    end)
+    g_Botmater_CounterUpdatePosition(pc)
+end
+
+local function g_Botmater_CounterStop()
+    local building=g_Botmater_EnemyCounter.BuildRoot
+    g_Botmater_EnemyCounter.BuildCoroutine=nil
+    g_Botmater_EnemyCounter.BuildRoot=nil;g_Botmater_EnemyCounter.BuildCanvas=nil
+    if building and building~=g_Botmater_EnemyCounter.Container then V1Cleanup.Retire(building) end
+    local container = g_Botmater_EnemyCounter.Container
+    g_Botmater_EnemyCounter.Container = nil
+    g_Botmater_EnemyCounter.Slot = nil
+    g_Botmater_EnemyCounter.PlayerBG = nil
+    g_Botmater_EnemyCounter.BotBG = nil
+    g_Botmater_EnemyCounter.PlayerText = nil
+    g_Botmater_EnemyCounter.BotText = nil
+    g_Botmater_EnemyCounter._LastPlayers = -1
+    g_Botmater_EnemyCounter._LastBots = -1
+    g_Botmater_EnemyCounter._PosVec = nil
+    g_Botmater_EnemyCounter._LastPosX = nil
+    g_Botmater_EnemyCounter._LastPosY = nil
+    g_Botmater_EnemyCounter.CanvasCenterX = 0.0
+    g_Botmater_EnemyCounter.CanvasCenterY = 0.0
+    if g_Botmater_ESPValid(container) then
+        V1Cleanup.Retire(container)
+    end
+end
+
+-- Each actor update is isolated. Death cleanup runs before projection/drawing.
+-- All new pieces are children of the existing pooled actor tag.
+local V1Visual = {}
+function V1Visual.Line(data,kind,index,color)
+    data.Groups=data.Groups or {}
+    local group=data.Groups[kind]
+    if not group then group={};data.Groups[kind]=group end
+    if group[index] and not group[index].Broken then return group[index] end
+    if group[index] and not group[index].Removed then
+        pcall(function()group[index].Widget:RemoveFromParent()end)
+        group[index].Removed=true
+    end
+    if V1Cleanup.Count>=V1Cleanup.AdmissionLimit then return nil end
+    if (g_Botmater_ShotESP.VisualBuildRemaining or 0)<=0 then return nil end
+    g_Botmater_ShotESP.VisualBuildRemaining=g_Botmater_ShotESP.VisualBuildRemaining-1
+    local piece,widget
+    pcall(function()
+        widget=CGame:NewObjectFromPath("/Script/UMG.Border",data.Widget)
+        widget:SetBrushColor(color)
+        widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+        widget:SetRenderTransformPivot(g_Botmater_ESPV2(0,.5))
+        local slot=data.Widget:AddChildToCanvas(widget)
+        slot:SetAutoSize(false);slot:SetZOrder(0)
+        piece={Widget=widget,Slot=slot,Visible=true}
+    end)
+    if not piece and widget then pcall(function()widget:RemoveFromParent()end) end
+    if piece then group[index]=piece end
+    return piece
+end
+function V1Visual.Hide(data,kind)
+    local group=data and data.Groups and data.Groups[kind]
+    if group then for _,piece in ipairs(group) do g_UXOfficial_ESPHide(piece) end end
+end
+function V1Visual.Diamond(data,head,feet)
+    V1Visual.Hide(data,"Alert")
+    if not head or not feet then V1Visual.Hide(data,"Diamond");return end
+    local h=math.abs(feet.Y-head.Y)
+    if h<8 then V1Visual.Hide(data,"Diamond");return end
+    local cx=(head.X+feet.X)*.5-data.FinalX
+    local top=math.min(head.Y,feet.Y)-h*.06-data.FinalY
+    local bottom=math.max(head.Y,feet.Y)+h*.06-data.FinalY
+    local cy=(top+bottom)*.5
+    local half=h*.34
+    local vertices={{cx,top},{cx+half,cy},{cx,bottom},{cx-half,cy}}
+    local gold=g_UXOfficial_ESPColor(1,.768,.147,1)
+    local index=0
+    for edge=1,4 do
+        local a,b=vertices[edge],vertices[edge%4+1]
+        for segment=0,2 do
+            index=index+1
+            local lo,hi=segment/3+.025,(segment+1)/3-.025
+            local piece=V1Visual.Line(data,"Diamond",index,gold)
+            if not piece then return end
+            g_Botmater_ESPDrawLine(piece,a[1]+(b[1]-a[1])*lo,a[2]+(b[2]-a[2])*lo,
+                a[1]+(b[1]-a[1])*hi,a[2]+(b[2]-a[2])*hi,segment==1 and 2.1 or 1.15)
+        end
+    end
+    local marker={{cx-4,bottom+4},{cx+4,bottom+4},{cx,bottom+10}}
+    for i=1,3 do
+        local a,b=marker[i],marker[i%3+1]
+        local piece=V1Visual.Line(data,"Diamond",12+i,g_UXOfficial_ESPColor(1,1,1,1))
+        if piece then g_Botmater_ESPDrawLine(piece,a[1],a[2],b[1],b[2],1.25) end
+    end
+end
+function V1Visual.Frame(pc)
+    local x1,y1,x2,y2=ESPShared.CanvasBounds(pc,g_Botmater_ShotESP)
+    local yaw
+    pcall(function() yaw=pc.PlayerCameraManager:GetCameraRotation().Yaw end)
+    if not ESPShared.Finite(yaw) then pcall(function()yaw=pc:GetControlRotation().Yaw end) end
+    if not ESPShared.Finite(yaw) then return nil end
+    local me=ESPShared.GetFrameRecord(g_Botmater_ESPGetLocalCharacter()).Location
+    if not me then return nil end
+    yaw=yaw*math.pi/180
+    return {X1=x1,Y1=y1,X2=x2,Y2=y2,Me=me,Cos=math.cos(yaw),Sin=math.sin(yaw),Used={}}
+end
+function V1Visual.Place(frame,location)
+    if not frame or not location then return nil end
+    local dx,dy=location.X-frame.Me.X,location.Y-frame.Me.Y
+    local side=-frame.Sin*dx+frame.Cos*dy
+    local forward=frame.Cos*dx+frame.Sin*dy
+    if not ESPShared.Finite(side) or not ESPShared.Finite(forward) then return nil end
+    if math.abs(side)+math.abs(forward)<.001 then forward=-1 end
+    local rx,ry=math.max(1,(frame.X2-frame.X1)*.5-48),math.max(1,(frame.Y2-frame.Y1)*.5-36)
+    local t=math.min(rx/math.max(.001,math.abs(side)),ry/math.max(.001,math.abs(forward)))
+    local x,y=(frame.X1+frame.X2)*.5+side*t,(frame.Y1+frame.Y2)*.5-forward*t
+    local horizontal=math.abs(forward*t)>=ry-.1
+    for attempt=0,24 do
+        local offset=math.ceil(attempt/2)*(attempt%2==1 and 1 or -1)
+        local px=horizontal and math.max(frame.X1+84,math.min(frame.X2-84,x+offset*76)) or x
+        local py=not horizontal and math.max(frame.Y1+72,math.min(frame.Y2-72,y+offset*34)) or y
+        local free=true
+        for _,used in ipairs(frame.Used) do
+            if math.abs(px-used[1])<72 and math.abs(py-used[2])<30 then free=false;break end
+        end
+        if free then frame.Used[#frame.Used+1]={px,py};return px,py,side,-forward end
+    end
+end
+function V1Visual.Alert(item,frame)
+    local record=ESPShared.GetFrameRecord(item.Character)
+    local x,y,dx,dy=V1Visual.Place(frame,record.Location)
+    if not x then return false end
+    local state=g_Botmater_ShotESP
+    local data=state.Names[item.Key]
+    if not data or not g_Botmater_ESPValid(data.Widget) then
+        data=g_Botmater_ESPCreateNameTag(item.IsBot);state.Names[item.Key]=data
+    end
+    if not data then return false end
+    if data.IsBot~=item.IsBot then
+        local _,textColor=g_Botmater_ESPGetColors(item.IsBot)
+        g_Botmater_ESPSetTextColor(data.DistanceText,textColor)
+        data.IsBot=item.IsBot;data.CachedName=nil;data.LastHealthPct=nil
+    end
+    V1Visual.Hide(data,"Diamond")
+    local label=string.format("%dm",math.max(0,math.floor((item.Distance or 0)+.5)))
+    if data.LastDistance~=label then data.DistanceText:SetText(label);data.LastDistance=label end
+    data.Text:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed)
+    data.HealthBg:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed)
+    data.HealthFill:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed)
+    data.BottomLine:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed)
+    data.DistanceText:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+    data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+    data.Slot:SetPosition(g_Botmater_ESPV2(x-36,y-12));data.Slot:SetSize(g_Botmater_ESPV2(72,30))
+    data.DistanceSlot:SetPosition(g_Botmater_ESPV2(36,17))
+    data.LastNameVis=false;data.LastHealthVis=false;data.LastDistVis=true;data.Visible=true
+    data.LastBoxX=nil;data.LastDistanceX=nil;data.LastDistanceY=nil
+    local length=math.max(.001,math.sqrt(dx*dx+dy*dy));dx,dy=dx/length,dy/length
+    local color=g_UXOfficial_ESPColor(.3,1,.84,1)
+    for i,sign in ipairs({-1,1}) do
+        local piece=V1Visual.Line(data,"Alert",i,color)
+        if piece then g_Botmater_ESPDrawLine(piece,36,1,36-dx*8-dy*sign*5,1-dy*8+dx*sign*5,1.6) end
+    end
+    return true
+end
+
+local function g_Botmater_ESPRenderActor(item,pc,opt,origin,now)
+    local state=g_Botmater_ShotESP
+    local c,key,isBot=item.Character,item.Key,item.IsBot
+    local head,feet,onScreen,reason=ESPShared.Events.Project(pc,c,state)
+    if not onScreen then
+        g_Botmater_SkeletonHide(key)
+        if opt.Distance and reason=="offscreen" then
+            if state.AlertFrame==nil then state.AlertFrame=V1Visual.Frame(pc) or false end
+            if V1Visual.Alert(item,state.AlertFrame or nil) then state.Active[key]=true end
+            g_Botmater_ESPHide(state.Lines[key])
+            state.LastProjected[key]=nil
+            return
+        end
+        local last=state.LastProjected[key]
+        if reason=="unavailable" and last and now>=last and now-last<=0.08 then
+            state.Active[key]=true
+        else
+            state.LastProjected[key]=nil
+        end
+        return
+    end
+    local anchor=head or feet
+    if not anchor then return end
+    state.Active[key]=true;state.LastProjected[key]=now
+    local color=g_Botmater_ESPGetColors(isBot)
+    local hp=opt.Health and g_Botmater_ESPGetHealthPct(c) or 1
+    g_Botmater_ESPUpdateSkeleton(key,c,pc,opt.Skeleton==true,isBot)
+    g_Botmater_ESPUpdateNameTag(key,c,anchor,feet,isBot,item.Distance,hp,pc)
+    local tag=state.Names[key]
+    if tag then V1Visual.Diamond(tag,head,feet) end
+    local line=state.Lines[key]
+    if opt.Line and (not line or line.Broken or not g_Botmater_ESPValid(line.Widget)
+        or not g_Botmater_ESPValid(line.Slot)) then
+        if not g_Botmater_ESPDestroyWidgetData(line) then return end
+        line=g_Botmater_ESPCreateLine(color);state.Lines[key]=line
+    end
+    if opt.Line and line then
+        local colorKey=isBot and "B" or "P"
+        if line.ColorKey~=colorKey then
+            local ok=pcall(function() line.Widget:SetBrushColor(color) end)
+            if ok then line.ColorKey=colorKey end
+        end
+        local tag=state.Names[key]
+        local x,y=tag and tag.LineEndX or anchor.X,tag and tag.LineEndY or anchor.Y
+        g_Botmater_ESPDrawLine(line,origin.X,origin.Y,x,y,
+            ESPShared.SafeNumber(_G.g_Botmater_UXOfficialShotESP.TracerThickness,1,0.1,12))
+    elseif line then g_Botmater_ESPHide(line) end
+end
+
+local function g_Botmater_ESPDrawCandidates(pc,opt,now)
+    local state=g_Botmater_ShotESP
+    state.AlertFrame=nil;state.VisualBuildRemaining=24
+    local origin=g_Botmater_GetLineOrigin(pc)
+    local limit=math.floor(ESPShared.SafeNumber(_G.g_Botmater_UXOfficialShotESP.MaxRendered,10,1,64))
+    for i,item in ipairs(state.Enemies) do
+        if i>limit then break end
+        local ok,err=pcall(g_Botmater_ESPRenderActor,item,pc,opt,origin,now)
+        if not ok then
+            state.Active[item.Key]=nil;state.LastProjected[item.Key]=nil
+            local f=_G.LunarFeatures
+            if f and f.Error then f.Error("V1.Actor",err) end
+        end
+    end
+end
+
+local function g_Botmater_ESPUpdate()
+    local state=g_Botmater_ShotESP
+    local opt=_G.g_Botmater_ESPOptions
+    local details=opt and (opt.Name or opt.Line or opt.Health or opt.Distance or opt.Skeleton)
+    local counter=opt and opt.EnemyCounter
+    local now=g_Botmater_ESPNow()
+    V1Cleanup.Pump(now)
+    if not _G.g_Botmater_UXOfficialShotESP.Enabled or (not details and not counter) then
+        g_Botmater_ESPResetWidgets();g_Botmater_CounterStop();return
+    end
+    local world=g_Botmater_ESPWorld()
+    ESPShared.Events.WorldChanged(world)
+    if world~=state.LastWorld then
+        g_Botmater_ESPResetWidgets();g_Botmater_CounterStop();state.LastWorld=world
+    end
+    local oldCanvas=state.Canvas
+    local canvas=g_Botmater_ESPGetCanvas()
+    if canvas~=oldCanvas then g_Botmater_CounterStop() end
+    if not canvas then return end
+    local pc=g_Botmater_ESPGetController()
+    if now<state.LastScanClock or now-state.LastScanClock>=(tonumber(_G.g_Botmater_UXOfficialShotESP.ScanInterval) or 0.05) then
+        pc=g_Botmater_ESPScanEnemies() or pc;state.LastScanClock=now
+    end
+    pc=pc or g_Botmater_ESPGetController()
+    if not pc then g_Botmater_ESPResetWidgets();g_Botmater_CounterStop();return end
+    local location=ESPShared.GetFrameRecord(g_Botmater_ESPGetLocalCharacter()).Location
+    local active,alive=state.Active,state.Alive
+    state.RealCount,state.BotCount=g_UXOfficial_ESPFilterEnemies(state.Enemies,location,
+        _G.g_Botmater_UXOfficialShotESP.MaxRangeMeters,alive)
+    -- Prune confirmed excluded actors BEFORE any fallible drawing operation.
+    g_Botmater_ESPPrune(alive,alive)
+    for k in pairs(active) do active[k]=nil end
+    if now<state.LastTransformClock or now-state.LastTransformClock>=(tonumber(_G.g_Botmater_UXOfficialShotESP.TransformInterval) or 0.033) then
+        g_Botmater_ESPUpdateCanvasTransform(pc);state.LastTransformClock=now
+    end
+    if counter then
+        pcall(g_Botmater_CounterStart,pc)
+        pcall(g_Botmater_CounterSetCounts,state.RealCount,state.BotCount)
+    else g_Botmater_CounterStop() end
+    local ok,err=true,nil
+    if details then ok,err=pcall(g_Botmater_ESPDrawCandidates,pc,opt,now) end
+    -- This path also executes after an origin/projection/vector error.
+    g_Botmater_ESPPrune(active,alive)
+    if not ok then
+        local f=_G.LunarFeatures
+        if f and f.Error then f.Error("V1.Draw",err) end
+    end
+end
+
+local F=_G.LunarFeatures
+F.V1={State=g_Botmater_ShotESP,Counter=g_Botmater_EnemyCounter,Tick=g_Botmater_ESPUpdate,
+    Cleanup=V1Cleanup,
+    Reset=function() g_Botmater_ESPResetWidgets();g_Botmater_CounterStop() end,
+    Refresh=function() g_Botmater_ShotESP.LastScanClock=-999;g_Botmater_ShotESP.LastTransformClock=-999 end}
+end
+
 -- Controls live entirely in the native game settings page.
 
 -- Additional aim modes share the managed scheduler. No timer is created here.
@@ -4847,11 +5644,11 @@ do
         local ok,v=pcall(method,obj,...)
         if ok then return v end
     end
-    local function valid(obj) return obj and g_masterahsanyt_ESPValid(obj) end
+    local function valid(obj) return obj and g_UXOfficial_ESPValid(obj) end
     local function pos(v)
         if v and finite(v.X) and finite(v.Y) and finite(v.Z) then return {X=v.X,Y=v.Y,Z=v.Z} end
     end
-    local function nativeVector(v) return g_masterahsanyt_ESPV3(v.X,v.Y,v.Z) end
+    local function nativeVector(v) return g_UXOfficial_ESPV3(v.X,v.Y,v.Z) end
     local function team(actor)
         local id=call(actor,"GetTeamID") or get(actor,"TeamID")
         if id==nil then
@@ -4885,9 +5682,9 @@ do
         return "other"
     end
     local function context()
-        local pc=g_masterahsanyt_ESPGetController()
-        local player=g_masterahsanyt_ESPGetLocalCharacter()
-        if valid(pc) and not dead(player) then return g_masterahsanyt_ESPWorld(),pc,player,weapon(player) end
+        local pc=g_UXOfficial_ESPGetController()
+        local player=g_UXOfficial_ESPGetLocalCharacter()
+        if valid(pc) and not dead(player) then return g_UXOfficial_ESPWorld(),pc,player,weapon(player) end
     end
     local function pelvis(actor)
         local p=pos(call(actor,"GetBonePos","pelvis",{X=0,Y=0,Z=0}))
@@ -4901,7 +5698,7 @@ do
         return type(list)=="table" and list or {}
     end
     local function viewport(pc)
-        local w,h=g_masterahsanyt_ESPViewport(pc)
+        local w,h=g_UXOfficial_ESPViewport(pc)
         if not finite(w) or w<=0 or not finite(h) or h<=0 then return 1920,1080 end
         return w,h
     end
@@ -4996,8 +5793,9 @@ do
         local width,height=viewport(pc)
         local scale=1
         pcall(function() if Layout and Layout.GetViewportScale then local s=Layout.GetViewportScale(pc);if finite(s) and s>0 then scale=s end end end)
-        -- Reference circle is 150 UI units, with its inner 70% used for selection.
-        local rx,ry=105*scale,105*scale
+        -- Drawn circle and target selection use the same DPI-scaled radius.
+        local radius=F.CircleRadiusPixels(pc,"aim")
+        local rx,ry=radius,radius
         local best,bestScore=nil,math.huge
         for _,enemy in pairs(allPlayers()) do
             if enemy~=player and not dead(enemy) then
@@ -5149,52 +5947,692 @@ do
     end
 end
 
--- Remaining features share the existing ESP V2 runner; no extra timer is created.
+-- One retained aim circle, shared by both aim modes and magic bullet.
+-- The existing feature runner performs bounded construction; no new timer.
+do
+    local F=_G.LunarFeatures
+    local Layout,anchorClass,tools
+    pcall(function() Layout=import("WidgetLayoutLibrary") end)
+    pcall(function() anchorClass=import("Anchors") end)
+    pcall(function() tools=require("GameLua.Mod.BaseMod.Common.UI.InGameUITools") end)
+    local function valid(v) return v and g_UXOfficial_ESPValid(v) end
+    local function finite(v) return type(v)=="number" and v==v and math.abs(v)<math.huge end
+    function F.CircleDiameter()
+        local n=tonumber(F.Settings.AimCircle)
+        if not finite(n) then n=120 end
+        return math.max(120,math.min(240,n))
+    end
+    function F.CircleRadiusPixels(pc)
+        local scale=1
+        pcall(function()
+            local n=Layout and Layout.GetViewportScale and Layout.GetViewportScale(pc)
+            if finite(n) and n>0 then scale=n end
+        end)
+        return F.CircleDiameter()*.5*scale
+    end
+    local C={Due=0,Rings={},Status="idle"}
+    F.CircleHUD=C
+    local specs={{Key="aim",Color={1,1,1,.93}}}
+    local function remove(r)
+        if r and r.Widget then pcall(function()r.Widget:RemoveFromParent()end) end
+    end
+    function C.Stop()
+        for _,r in pairs(C.Rings) do remove(r) end
+        C.Rings={};C.Parent=nil;C.Due=0;C.Status="idle";C.Failures=0;C.Blocked=false
+    end
+    local function parent()
+        if not tools then pcall(function()tools=require("GameLua.Mod.BaseMod.Common.UI.InGameUITools")end) end
+        if not tools then return end
+        local ok,root=pcall(tools.GetMainControlBaseUI)
+        if not ok or not valid(root) then return end
+        local p=root.CanvasPanel_0 or root.CanvasPanel_42
+        if valid(p) then return p end
+    end
+    local function create(spec,p)
+        local r={Count=0,Key=spec.Key,Visible=false}
+        C.Rings[spec.Key]=r -- own the partial widget before any native call can fail
+        r.Widget=CGame:NewObjectFromPath("/Script/UMG.CanvasPanel",p)
+        assert(valid(r.Widget),"circle container unavailable")
+        r.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed)
+        r.Slot=p:AddChildToCanvas(r.Widget)
+        local ok,a=pcall(function()return Anchors()end)
+        if not ok or not a then ok,a=pcall(function()return anchorClass()end)end
+        if not ok or not a then ok,a=pcall(function()return r.Slot:GetAnchors()end)end
+        assert(ok and a,"circle anchors unavailable")
+        a.Minimum=g_UXOfficial_ESPV2(.5,.5);a.Maximum=g_UXOfficial_ESPV2(.5,.5)
+        r.Slot:SetAnchors(a);r.Slot:SetAlignment(g_UXOfficial_ESPV2(.5,.5))
+        r.Slot:SetPosition(g_UXOfficial_ESPV2(0,0));r.Slot:SetAutoSize(false)
+        r.Slot:SetSize(g_UXOfficial_ESPV2(120,120));r.Slot:SetZOrder(65)
+        r.Widget:SetRenderTransformPivot(g_UXOfficial_ESPV2(.5,.5))
+        return r
+    end
+    local function piece(r,spec)
+        local i=r.Count
+        local sweep=1
+        local a=i*math.pi*2/40;local b=(i+sweep)*math.pi*2/40
+        local x,y=math.cos(a),math.sin(a)
+        local dx,dy=math.cos(b)-x,math.sin(b)-y
+        local line=CGame:NewObjectFromPath("/Script/UMG.Border",r.Widget)
+        assert(valid(line),"circle segment unavailable")
+        local slot=r.Widget:AddChildToCanvas(line)
+        line:SetBrushColor(LinearColor(spec.Color[1],spec.Color[2],spec.Color[3],spec.Color[4]))
+        line:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible)
+        line:SetRenderTransformPivot(g_UXOfficial_ESPV2(0,.5))
+        line:SetRenderAngle((a+(b-a)*.5+math.pi*.5)*180/math.pi)
+        slot:SetAutoSize(false);slot:SetPosition(g_UXOfficial_ESPV2(60+60*x,60+60*y-.75))
+        slot:SetSize(g_UXOfficial_ESPV2(60*math.sqrt(dx*dx+dy*dy)+.25,1.5))
+        r.Count=i+1
+    end
+    function C.Request() C.Due=0;C.Blocked=false;C.Failures=0 end
+    function C.NextInterval(now)
+        if C.Blocked then return .5 end
+        return math.max(.001,(C.Due or now+.5)-now)
+    end
+    function C.Tick(now)
+        now=now or F.Now()
+        if C.Last and now<C.Last then C.Due=0 end
+        C.Last=now
+        if C.Blocked or (C.Due and now<C.Due) then return end
+        C.Due=now+.5
+        local wanted={aim=F.Settings.AimEnabled or F.Settings.Aim2Enabled or F.Settings.MagicEnabled}
+        if not wanted.aim then
+            for _,r in pairs(C.Rings)do
+                if r.Visible then pcall(function()r.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed)end);r.Visible=false end
+            end
+            C.Status="idle";return
+        end
+        local p=parent()
+        if not p then C.Status="waiting_ui";return end
+        if C.Parent~=p then C.Stop();C.Parent=p;C.Due=now+.5 end
+        local budget=8
+        local ok,err=pcall(function()
+            for _,spec in ipairs(specs)do
+                local r=C.Rings[spec.Key]
+                if r and not valid(r.Widget) then remove(r);C.Rings[spec.Key]=nil;r=nil end
+                if wanted[spec.Key] then
+                    if not r then r=create(spec,p) end
+                    while r.Count<40 and budget>0 do piece(r,spec);budget=budget-1 end
+                    if r.Count<40 then C.Due=now+1/60;C.Status="building"
+                    else
+                        local diameter=F.CircleDiameter(spec.Key)
+                        if r.Diameter~=diameter then
+                            r.Widget:SetRenderScale(g_UXOfficial_ESPV2(diameter/120,diameter/120));r.Diameter=diameter
+                        end
+                        if not r.Visible then r.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible);r.Visible=true end
+                        C.Status="ready"
+                    end
+                elseif r and r.Visible then r.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed);r.Visible=false end
+            end
+        end)
+        if not ok then
+            local failures=(C.Failures or 0)+1
+            C.Stop();C.Parent=p;C.Failures=failures;C.Blocked=failures>=3;C.Due=now+failures
+            C.Status="ui_error";F.Error("CircleHUD",err)
+        end
+    end
+end
+
+-- Per-mesh physics refresh candidate. Shared aggregate data is restored before
+-- each transaction returns. No yield, coroutine or timer occurs in a transaction.
+-- Actual native per-instance collision behavior must be verified in the game.
+do
+    local F=_G.LunarFeatures
+    local pendingGeometry=_G.__LunarMagicRestorePending or {}
+    local pendingInstances=_G.__LunarMagicInstancePending or {}
+    _G.__LunarMagicRestorePending=pendingGeometry
+    _G.__LunarMagicInstancePending=pendingInstances
+    for _,r in pairs(pendingGeometry)do
+        r.RetryAt=nil
+        if r.Meshes and not r.Transaction then r.Legacy=true end
+    end
+    for _,r in pairs(pendingInstances)do r.Restoring=true;r.RetryAt=nil end
+    local B={Due=0,Records=pendingInstances,Geometry=pendingGeometry,
+        Rejected=setmetatable({},{__mode="k"}),Diagnostics={Applied=0,RefreshRequests=0,
+            Restored=0,GeometryFailures=0,RestoreFailures=0,SkippedUnsupported=0,
+            SetPhysicsAssetCalls=0,LastSkipReason=nil}}
+    F.Magic=B
+    local function snapshot()
+        return {Pawns=0,Valid=0,TeamKnown=0,Enemy=0,Alive=0,Asset=0,Projected=0,
+            Inside=0,Shared=0,Shapes=0,WriteAccepted=0,RefreshCalled=0,RefreshMissing=0,
+            Applied=0,Pending=0,Rejected=0,NoAsset=0}
+    end
+    B.Diagnostics.Snapshot=snapshot()
+    function B.GetDiagnosticText()
+        if not F.Settings.MagicEnabled and not next(B.Records) and not next(B.Geometry) then return "" end
+        return "MAGIC "..tostring(B.Status or "inactive").."\n"..tostring(B.Diagnostics.LastSkipReason or "instance behavior unverified")
+    end
+
+    local function valid(v)return v and g_UXOfficial_ESPValid(v)end
+    local function finite(v)return type(v)=="number" and v==v and math.abs(v)<math.huge end
+    local function get(o,k)
+        if not o then return end
+        local ok,v=pcall(function()return o[k]end);if ok then return v end
+    end
+    local function call(o,k,...)
+        local fn=get(o,k)
+        if type(fn)~="function" then return end
+        local ok,value=pcall(fn,o,...)
+        if ok then return value end
+    end
+    -- SLua may return a native array userdata, not a Lua table. Collect a
+    -- complete snapshot before changing any asset; discard partial traversals.
+    local function collectPawns(pawns)
+        if pawns==nil then return end
+        local ok,list,count=pcall(function()
+            local values,n={},0
+            for _,actor in pairs(pawns) do
+                n=n+1;assert(n<=4096,"pawn snapshot exceeds bound")
+                values[n]=actor
+            end
+            return values,n
+        end)
+        local num,getAt=get(pawns,"Num"),get(pawns,"Get")
+        if type(num)=="function" and type(getAt)=="function" then
+            local sizeOK,size=pcall(num,pawns)
+            if not sizeOK or not finite(size) or size<0 or size%1~=0 or size>4096 then return end
+            if ok and count==size then return list end
+            local nativeOK,native=pcall(function()
+                local values={}
+                for i=0,size-1 do
+                    local actor=getAt(pawns,i)
+                    assert(actor~=nil,"incomplete native pawn snapshot")
+                    values[i+1]=actor
+                end
+                return values
+            end)
+            if nativeOK then return native end
+            return
+        end
+        if ok then return list end
+    end
+    local function element(a,i)
+        if not a then return end
+        local ok,value=pcall(function()
+            if type(get(a,"Get"))=="function" then return a:Get(i) end
+            return a[i+1]
+        end)
+        if ok then return value end
+    end
+    local function asset(mesh)
+        if not valid(mesh) then return end
+        local a=get(mesh,"PhysicsAssetOverride")
+        if not valid(a) then a=get(get(mesh,"SkeletalMesh"),"PhysicsAsset") end
+        if valid(a) and get(a,"SkeletalBodySetups") then return a end
+    end
+    local function write(record,values)
+        local bs=record.Body;local ag=get(bs,"AggGeom")
+        local array=(ag and get(ag,record.Kind)) or get(bs,record.Kind)
+        assert(array,"physics shape array disappeared")
+        local shape=element(array,0);assert(shape,"physics shape disappeared")
+        for key,value in pairs(values)do shape[key]=value end
+        if type(get(array,"Set"))=="function" then assert(array:Set(0,shape)~=false,"shape write rejected") else array[1]=shape end
+        if ag then
+            -- Struct fields can be copy-bound in SLua: commit the array into
+            -- its aggregate before committing the aggregate into BodySetup.
+            ag[record.Kind]=array
+            bs.AggGeom=ag
+        else bs[record.Kind]=array end
+        local latestAg=get(bs,"AggGeom")
+        local latestArray=(latestAg and get(latestAg,record.Kind))or get(bs,record.Kind)
+        local latest=element(latestArray,0)
+        for key,value in pairs(values)do
+            local actual=get(latest,key)
+            assert(finite(actual) and math.abs(actual-value)<=math.max(1,math.abs(value))*1e-5,"physics extent write not accepted")
+        end
+    end
+    local scales={head=3,neck_01=2.5,pelvis=2.5,spine_01=2.5,spine_02=2.5,spine_03=2.5,
+        upperarm_l=2.5,upperarm_r=2.5,lowerarm_l=2.3,lowerarm_r=2.3,hand_l=2,hand_r=2,
+        thigh_l=2.5,thigh_r=2.5,calf_l=2.3,calf_r=2.3,foot_l=2,foot_r=2}
+    local shapes={{"BoxElems",{"X","Y","Z"}},{"SphylElems",{"Radius","Length"}},{"SphereElems",{"Radius"}}}
+    local function readOverride(mesh)
+        return pcall(function()return mesh.PhysicsAssetOverride end)
+    end
+    local function hasRefresh(mesh)
+        return type(get(mesh,"RecreatePhysicsState"))=="function"
+            or type(get(mesh,"SetPhysicsAsset"))=="function"
+    end
+    local function matches(mesh,r)
+        local ok,override=readOverride(mesh)
+        return ok and override==r.Override and asset(mesh)==r.Asset
+    end
+    local function repairChoice(mesh,r)
+        if matches(mesh,r) then r.RepairSelection=nil;return true end
+        if not r.RepairSelection then return false end
+        local ok=pcall(function()mesh.PhysicsAssetOverride=r.Override end)
+        if ok and matches(mesh,r) then r.RepairSelection=nil;return true end
+        return false
+    end
+    local function refresh(mesh,r)
+        if not valid(mesh) then return false,"invalid_mesh" end
+        if not matches(mesh,r) and not repairChoice(mesh,r) then return false,"asset_selection_changed" end
+        local function attempt(method,setAsset)
+            B.Diagnostics.RefreshRequests=B.Diagnostics.RefreshRequests+1
+            B.Refreshing=true
+            local ok,result
+            if setAsset then
+                B.Diagnostics.SetPhysicsAssetCalls=B.Diagnostics.SetPhysicsAssetCalls+1
+                ok,result=pcall(method,mesh,r.Override,true)
+            else ok,result=pcall(method,mesh) end
+            B.Refreshing=false
+            if not matches(mesh,r) then
+                r.RepairSelection=true
+                repairChoice(mesh,r)
+                return false,"refresh_changed_asset_selection",true
+            end
+            if not ok or result==false then return false,"native_refresh_failed: "..tostring(result),false end
+            return true
+        end
+        local method=get(mesh,"RecreatePhysicsState")
+        local firstError
+        if type(method)=="function" then
+            local ok,why,selectionChanged=attempt(method,false)
+            if ok or selectionChanged then return ok,why end
+            firstError=why
+        end
+        method=get(mesh,"SetPhysicsAsset")
+        if type(method)=="function" then return attempt(method,true) end
+        return false,firstError or "refresh_api_unavailable"
+    end
+    local function makePlan(a)
+        local changes={}
+        local setups=a.SkeletalBodySetups
+        for i=0,79 do
+            local body=element(setups,i)
+            if not body or not valid(body) then break end
+            local name=tostring(get(body,"BoneName") or ""):lower()
+            local scale=scales[name]
+            if not scale then
+                for pattern,mul in pairs(scales)do if name:find(pattern,1,true)then scale=mul;break end end
+            end
+            if scale then
+                local ag=get(body,"AggGeom")
+                for _,spec in ipairs(shapes)do
+                    local array=(ag and get(ag,spec[1])) or get(body,spec[1])
+                    local shape=element(array,0)
+                    if shape then
+                        local c={Body=body,Kind=spec[1],Original={},Scaled={}}
+                        local count,missing=0,false
+                        for _,key in ipairs(spec[2])do
+                            local value=get(shape,key)
+                            if finite(value) and value>=0 then
+                                c.Original[key]=value;c.Scaled[key]=value*scale;count=count+1
+                            else missing=true end
+                        end
+                        if count>0 and (spec[1]~="BoxElems" or not missing) then changes[#changes+1]=c end
+                    end
+                end
+            end
+        end
+        assert(#changes>0,"no_supported_physics_shapes")
+        return changes
+    end
+    local function restoreGeometry(a,g,now,force)
+        if g.InFlight and not force then return false end
+        if not valid(a) then B.Geometry[a]=nil;return true end
+        if not force and g.RetryAt and now<g.RetryAt then return false end
+        g.RetryAt=now+.5
+        local all=true
+        for _,change in ipairs(g.Changes or {})do
+            if not change.Restored then
+                if not valid(change.Body) then change.Restored=true
+                else
+                    local ok,why=pcall(write,change,change.Original)
+                    if ok then change.Restored=true
+                    else all=false;B.Diagnostics.LastSkipReason="geometry_restore_failed: "..tostring(why) end
+                end
+            end
+        end
+        -- Old R3 journals could have left several native meshes instantiated
+        -- from scaled shared data. Restore those only after all data is original.
+        if all and g.Legacy then
+            for mesh in pairs(g.Meshes or {})do
+                if valid(mesh) and asset(mesh)==a then
+                    local ok,override=readOverride(mesh)
+                    local done=ok and refresh(mesh,{Asset=a,Override=override})
+                    if not done then all=false else g.Meshes[mesh]=nil end
+                else g.Meshes[mesh]=nil end
+            end
+        end
+        if all then B.Geometry[a]=nil
+        else B.Diagnostics.GeometryFailures=B.Diagnostics.GeometryFailures+1 end
+        return all
+    end
+    local function pumpGeometry(now,force)
+        for a,g in pairs(B.Geometry)do restoreGeometry(a,g,now,force) end
+    end
+    local function restoreInstance(mesh,r,now,force)
+        r.Restoring=true
+        if not valid(mesh) then B.Records[mesh]=nil;return true end
+        if B.Geometry[r.Asset] then return false end
+        if not force and r.RetryAt and now<r.RetryAt then return false end
+        r.RetryAt=now+.5
+        if not matches(mesh,r) then
+            if r.RepairSelection then
+                if not repairChoice(mesh,r) then B.Diagnostics.LastSkipReason="override_restore_pending";return false end
+            else
+                -- The game replaced the asset or mesh's override. Do not write
+                -- the retired asset into the new selection or refresh it as old.
+                B.Records[mesh]=nil
+                return true
+            end
+        end
+        local ok,why=refresh(mesh,r)
+        if ok then
+            B.Records[mesh]=nil;B.Diagnostics.Restored=B.Diagnostics.Restored+1
+            return true
+        end
+        B.Diagnostics.RestoreFailures=B.Diagnostics.RestoreFailures+1
+        B.Diagnostics.LastSkipReason=why
+        return false
+    end
+    local function reject(mesh,why,now)
+        local previous=B.Rejected[mesh]
+        B.Rejected[mesh]={Reason=tostring(why),Attempts=(previous and previous.Attempts or 0)+1,RetryAt=now+2}
+        B.Diagnostics.LastSkipReason=tostring(why)
+        B.Diagnostics.SkippedUnsupported=B.Diagnostics.SkippedUnsupported+1
+    end
+    local function applyInstance(actor,mesh,a,now,stats)
+        if B.InTransaction or not F.Settings.MagicEnabled or (F.Token and F.Token.Stopped) then return false end
+        if B.Geometry[a] then return false end
+        if not hasRefresh(mesh) then reject(mesh,"refresh_api_unavailable",now);return false end
+        local overrideOK,override=readOverride(mesh)
+        if not overrideOK then reject(mesh,"override_unreadable",now);return false end
+        local planned,changes=pcall(makePlan,a)
+        if not planned then reject(mesh,changes,now);return false end
+        local g={Changes=changes,Transaction=true}
+        B.Geometry[a]=g -- original values journaled before the first mutation
+        B.InTransaction=true;g.InFlight=true
+        local r={Actor=actor,Mesh=mesh,Asset=a,Override=override,Restoring=false,Applied=false}
+        local didRefresh,refreshOK,refreshWhy=false,false,nil
+        local written,writeWhy=pcall(function()
+            for _,change in ipairs(changes)do
+                stats.Shapes=stats.Shapes+1
+                write(change,change.Scaled);stats.WriteAccepted=stats.WriteAccepted+1
+            end
+            B.Records[mesh]=r -- own any partially changed native state before calling it
+            didRefresh=true
+            refreshOK,refreshWhy=refresh(mesh,r)
+        end)
+        -- Always restore aggregate data, even if any write or refresh threw.
+        -- Deliberately do not refresh a successfully instantiated target here.
+        g.InFlight=nil
+        local restoreCallOK,geometryOK=pcall(restoreGeometry,a,g,now,true)
+        if not restoreCallOK then
+            geometryOK=false;B.Diagnostics.LastSkipReason="geometry_restore_exception"
+        end
+        B.InTransaction=false
+        if B.StopRequested or not F.Settings.MagicEnabled then
+            B.StopRequested=nil
+            B.Stop()
+            return false
+        end
+        if written and refreshOK and geometryOK then
+            r.Applied=true;B.Rejected[mesh]=nil
+            B.Diagnostics.Applied=B.Diagnostics.Applied+1;stats.RefreshCalled=stats.RefreshCalled+1
+            return true
+        end
+        if didRefresh then
+            r.Restoring=true
+            if geometryOK then restoreInstance(mesh,r,now,true) end
+        end
+        reject(mesh,not written and writeWhy or (not geometryOK and "geometry_restore_pending" or refreshWhy),now)
+        return false
+    end
+    function B.Stop()
+        B.StopSerial=(B.StopSerial or 0)+1
+        if B.InTransaction or B.Refreshing or B.Stopping then B.StopRequested=true;return end
+        B.Stopping=true
+        local now=F.Now()
+        pumpGeometry(now,false)
+        for mesh,r in pairs(B.Records)do restoreInstance(mesh,r,now,false) end
+        B.Stopping=false;B.StopRequested=nil
+        B.World=nil;B.Player=nil;B.Due=0;B.Rejected=setmetatable({},{__mode="k"})
+        B.Status=(next(B.Records) or next(B.Geometry)) and "restore_pending" or "inactive"
+    end
+    function B.NextInterval(now)
+        if not F.Settings.MagicEnabled and not next(B.Records) and not next(B.Geometry) then return .5 end
+        return math.max(.001,(B.Due or now)-now)
+    end
+
+    local function point(c,frame)
+        local aim1=F.Settings.AimEnabled and not F.Settings.Aim2Enabled
+        local target=F.Settings.AimTarget
+        local bone=aim1 and (target==2 and "spine_03" or (target==3 and "calf_l" or "head")) or "pelvis"
+        local function usable(p)
+            local x,y,z=ESPShared.VectorValues(p)
+            if x and (x~=0 or y~=0 or z~=0) then return p end
+        end
+        local p=usable(call(c,"GetBonePos",bone,g_UXOfficial_ESPV3(0,0,0)))
+            or usable(call(c,"GetSocketLocation",bone))
+            or usable(call(get(c,"Mesh"),"GetSocketLocation",bone))
+        if p then return p end
+        p=usable(frame.Location) or usable(call(c,"K2_GetActorLocation"))
+        if not p then return end
+        local x,y,z=ESPShared.VectorValues(p)
+        -- Match Aim1's existing location fallback; never modify cached/native vectors.
+        if aim1 then z=z+(target==2 and 40 or (target==3 and -60 or 70)) end
+        return g_UXOfficial_ESPV3(x,y,z)
+    end
+    local function currentLife(c)
+        if not valid(c) then return end
+        local frame=ESPShared.GetFrameRecord(c)
+        if not frame.Alive or frame.LifeState=="knocked" or not ESPShared.Events.Counted(c) then return end
+        if ESPShared.Events.Visible and not ESPShared.Events.Visible(c,frame) then return end
+        return frame
+    end
+    -- Return the furthest confirmed selection stage. One callback samples each
+    -- actor's bone/projection once; discovery reuses that same observation.
+    local function selectionStage(c,player,pc,w,h,radius)
+        if c==player or not valid(c) then return 0 end
+        local mine=g_UXOfficial_ESPGetTeamID(player);local theirs=g_UXOfficial_ESPGetTeamID(c)
+        if mine==nil or theirs==nil then return 0 end
+        if tostring(mine)==tostring(theirs)then return 1 end
+        local frame=currentLife(c)
+        if not frame then return 2 end
+        local p=point(c,frame)
+        local x,y,z=ESPShared.VectorValues(p)
+        if not x then return 3 end
+        local out=g_UXOfficial_ESPV2(0,0)
+        local ok,yes,returned=pcall(function()return pc:ProjectWorldLocationToScreen(p,out,false)end)
+        if returned and finite(get(returned,"X")) and finite(get(returned,"Y")) then out=returned end
+        if not ok or (yes~=true and yes~=1) or not finite(out.X) or not finite(out.Y)
+            or out.X<0 or out.Y<0 or out.X>w or out.Y>h then return 3 end
+        return (out.X-w*.5)^2+(out.Y-h*.5)^2<=radius^2 and 5 or 4
+    end
+    function B.Tick(now)
+        if B.InTransaction or B.Refreshing or B.Stopping then return end
+        if F.Token and F.Token.Stopped then B.Stop();return end
+        local passSerial=B.StopSerial or 0
+        now=now or F.Now()
+        if B.Last and now<B.Last then
+            B.Due=0
+            for _,g in pairs(B.Geometry)do g.RetryAt=nil end
+            for _,r in pairs(B.Records)do r.RetryAt=nil end
+            for _,r in pairs(B.Rejected)do r.RetryAt=now end
+        end
+        B.Last=now
+        pumpGeometry(now,false)
+        if B.StopRequested then B.Stop();return end
+        local pc=g_UXOfficial_ESPGetController();local player=g_UXOfficial_ESPGetLocalCharacter()
+        local world=g_UXOfficial_ESPWorld()
+        local contextOK=F.Settings.MagicEnabled and valid(pc) and valid(player) and world~=nil
+        local w,h,radius
+        if contextOK then
+            w,h=g_UXOfficial_ESPViewport(pc)
+            contextOK=finite(w) and finite(h) and w>0 and h>0
+            if contextOK then radius=F.CircleRadiusPixels(pc,"aim") end
+        end
+        local samples,retained={},{}
+        local localMesh=get(player,"Mesh")
+        local function selectedOnce(c,stats)
+            local stage=samples[c]
+            if stage==nil then stage=selectionStage(c,player,pc,w,h,radius);samples[c]=stage end
+            if stats then
+                if stage>=1 then stats.TeamKnown=stats.TeamKnown+1 end
+                if stage>=2 then stats.Enemy=stats.Enemy+1 end
+                if stage>=3 then stats.Alive=stats.Alive+1 end
+                if stage>=4 then stats.Projected=stats.Projected+1 end
+                if stage==5 then stats.Inside=stats.Inside+1 end
+            end
+            -- Lifecycle delegates can run during native calls. Cached screen
+            -- coordinates never override a current knock/death notification.
+            return stage==5 and currentLife(c)~=nil
+        end
+        for mesh,r in pairs(B.Records)do
+            local keep=contextOK and B.World==world and B.Player==player and not r.Restoring
+                and mesh~=localMesh and get(r.Actor,"Mesh")==mesh and matches(mesh,r)
+                and selectedOnce(r.Actor)
+            if keep then retained[mesh]=true else restoreInstance(mesh,r,now,false) end
+        end
+        if B.StopRequested then B.Stop();return end
+        if now<(B.Due or 0) then return end
+        B.Due=now+.10
+        if not F.Settings.MagicEnabled then
+            B.Status=(next(B.Records) or next(B.Geometry)) and "restore_pending" or "inactive"
+            B.Due=now+.5;return
+        end
+        if not contextOK then B.Status="waiting_context";B.Due=now+.5;return end
+        if B.World~=world or B.Player~=player then B.World=world;B.Player=player end
+        local stats=snapshot();B.Diagnostics.Snapshot=stats;B.Diagnostics.LastSkipReason=nil
+        local pawns=collectPawns(ESPShared.GetFramePawns())
+        if not pawns then
+            B.Status="pawn_snapshot_unavailable";B.Diagnostics.LastSkipReason=B.Status;B.Due=now+.5
+            return
+        end
+        local budget=2
+        local seen,groups={},{}
+        for _,actor in ipairs(pawns)do
+            stats.Pawns=stats.Pawns+1
+            if valid(actor) then
+                stats.Valid=stats.Valid+1
+                local qualifies=selectedOnce(actor,stats)
+                local mesh=get(actor,"Mesh")
+                if valid(mesh) then
+                    local group=groups[mesh]
+                    if not group then group={};groups[mesh]=group end
+                    if qualifies then group.Actor=group.Actor or actor else group.Blocked=true end
+                end
+                if qualifies then
+                    if asset(mesh) then
+                        stats.Asset=stats.Asset+1
+                    else stats.NoAsset=stats.NoAsset+1 end
+                end
+            end
+        end
+        if groups[localMesh] then groups[localMesh].Blocked=true end
+        for mesh,group in pairs(groups)do
+            if (B.StopSerial or 0)~=passSerial or (F.Token and F.Token.Stopped) then break end
+            local actor=group.Actor
+            if group.Blocked then
+                retained[mesh]=nil
+                local active=B.Records[mesh]
+                if active then restoreInstance(mesh,active,now,false) end
+            end
+            if actor and not group.Blocked then
+                local a=asset(mesh)
+                if a then
+                    seen[mesh]=true
+                    local current=B.Records[mesh]
+                    if current and current.Actor~=actor then restoreInstance(mesh,current,now,true) end
+                    local rejection=B.Rejected[mesh]
+                    if rejection then
+                        stats.Rejected=stats.Rejected+1;B.Diagnostics.LastSkipReason=rejection.Reason
+                    end
+                    if budget>0 and not B.Records[mesh] and not B.Geometry[a]
+                        and (not rejection or (rejection.Attempts<3 and now>=rejection.RetryAt)) then
+                        if currentLife(actor) then budget=budget-1;applyInstance(actor,mesh,a,now,stats) end
+                    end
+                end
+            elseif actor and group.Blocked then
+                B.Diagnostics.LastSkipReason="shared_mesh_component"
+            end
+            if not F.Settings.MagicEnabled or (B.StopSerial or 0)~=passSerial then break end
+        end
+        -- A registry omission alone cannot undo this callback's direct live,
+        -- in-circle observation. Invalid/dead/outside actors and shared component
+        -- aliases still restore; lifecycle changes during apply are rechecked.
+        for mesh,r in pairs(B.Records)do
+            if (not seen[mesh] and not retained[mesh]) or not currentLife(r.Actor) then
+                restoreInstance(mesh,r,now,false)
+            end
+        end
+        local applied,pendingCount=0,0
+        for _,r in pairs(B.Records)do
+            if r.Restoring then pendingCount=pendingCount+1 else applied=applied+1 end
+        end
+        for _ in pairs(B.Geometry)do pendingCount=pendingCount+1 end
+        stats.Applied=applied;stats.Pending=pendingCount
+        if pendingCount>0 then B.Status="restore_pending"
+        elseif applied>0 then B.Status="instance_refresh_called"
+        elseif B.Diagnostics.LastSkipReason then B.Status="skipped"
+        else B.Status="waiting_target" end
+    end
+
+end
+
+-- All features share the existing ESP render runner. No new repeating timer.
 do
     local F=_G.LunarFeatures
     local function checked(fn,area,...)
         local ok,err=pcall(fn,...)
         if not ok then F.Error(area,err) end
     end
-    F.AimDue=0;F.IpadDue=0;F.SaveDue=0
+    F.V1Due=0;F.AimDue=0;F.IpadDue=0;F.SaveDue=0
     F.Pump=function(now)
-        F.TimerClock=g_masterahsanyt_ShotESP.TimerClock
+        F.TimerClock=g_UXOfficial_ShotESP.TimerClock
         now=now or F.Now()
-        local welcome=_G.LunarWelcomeRuntime
-        if welcome and welcome.NeedsUpdate and
-            (not F.WelcomeDue or now>=F.WelcomeDue or now<(F.WelcomeLastClock or now)) then
-            checked(welcome.Update,"Welcome.Update")
-            F.WelcomeDue=now+0.5;F.WelcomeLastClock=now
-        end
+        if F.V1 and F.V1.Cleanup then F.V1.Cleanup.Pump(now) end
         if F.Dirty and now>=F.SaveDue then checked(F.Save,"Settings.Save");F.SaveDue=now+0.5 end
-        local world=g_masterahsanyt_ESPWorld()
-        local pc=g_masterahsanyt_ESPGetController()
-        local pawn=g_masterahsanyt_ESPGetLocalCharacter()
+        local world=g_UXOfficial_ESPWorld()
+        local pc=g_UXOfficial_ESPGetController()
+        local pawn=g_UXOfficial_ESPGetLocalCharacter()
         if world~=F.LastWorld or pc~=F.LastPC or pawn~=F.LastPawn then
+            checked(F.V1.Reset,"V1.Reset")
+            checked(F.Wall.Stop,"Wall.Reset")
             checked(F.Aim2.Stop,"Aim2.Reset")
             checked(F.Mortar.Stop,"Mortar.Reset")
+            checked(F.Magic.Stop,"Magic.Reset")
+            checked(F.CircleHUD.Stop,"Circle.Reset")
+            F.Wall.ConsoleWorld=nil
             _G.AimTouchVisCache={}
             _G.XthrlenState.offPitch=0;_G.XthrlenState.offYaw=0
             F.AimLastClock=nil
-            F.AimDue=0;F.IpadDue=0
+            F.V1Due=0;F.AimDue=0;F.IpadDue=0
             F.LastWorld,F.LastPC,F.LastPawn=world,pc,pawn
         end
-        if not pc or not pawn then
+        if F.V1.State.Canvas and not g_UXOfficial_ESPValid(F.V1.State.Canvas) then checked(F.V1.Reset,"V1.CanvasReset");F.V1Due=0 end
+        if not g_UXOfficial_ESPValid(pc) or not g_UXOfficial_ESPValid(pawn) then
+            checked(F.Magic.Stop,"Magic.NoPlayer")
+            checked(F.CircleHUD.Stop,"Circle.NoPlayer")
             if F.Aim2.Player or next(F.Aim2.Records) then checked(F.Aim2.Stop,"Aim2.NoPlayer") end
             if F.Mortar.Player then checked(F.Mortar.Stop,"Mortar.NoPlayer") end
+            if not F.V1Disabled then checked(F.V1.Reset,"V1.NoPlayer") end
+            F.V1Disabled=true
             return
         end
-        if F.Settings.Aim2Enabled and
-            (now>=F.Aim2.Due-0.000001 or (F.Aim2.LastTime and now<F.Aim2.LastTime)) then
+        checked(F.CircleHUD.Tick,"Circle.Update",now)
+        local o=_G.g_Botmater_ESPOptions
+        local detail=o.Name or o.Line or o.Health or o.Distance or o.Skeleton
+        local active=detail or o.EnemyCounter
+        if not active then
+            if not F.V1Disabled then checked(F.V1.Reset,"V1.Disable") end
+            F.V1Disabled=true
+        elseif now>=F.V1Due-0.000001 or (F.V1LastClock and now<F.V1LastClock) then
+            F.V1Disabled=false
+            checked(F.V1.Tick,"V1.Render")
+            F.V1LastClock=now
+            local interval=detail and (tonumber(_G.g_Botmater_UXOfficialShotESP.UpdateInterval) or 1/60) or 0.05
+            if interval~=interval or interval<=0 or math.abs(interval)==math.huge then interval=1/60 end
+            F.V1Due=now+math.max(.001,interval)
+        end
+        if F.Settings.Aim2Enabled and (now>=F.Aim2.Due-0.000001 or (F.Aim2.LastTime and now<F.Aim2.LastTime)) then
             checked(F.Aim2.Tick,"Aim2.Tick")
         elseif not F.Settings.Aim2Enabled and next(F.Aim2.Records) and now>=(F.Aim2RestoreDue or 0) then
             checked(F.Aim2.Stop,"Aim2.Restore")
             F.Aim2RestoreDue=now+0.5
         end
-        if F.Settings.MortarEnabled and
-            (now>=F.Mortar.Due-0.000001 or (F.Mortar.LastTime and now<F.Mortar.LastTime)) then
-            checked(F.Mortar.Tick,"Mortar.Tick")
-        end
+        if F.Settings.MortarEnabled and (now>=F.Mortar.Due-0.000001 or (F.Mortar.LastTime and now<F.Mortar.LastTime)) then checked(F.Mortar.Tick,"Mortar.Tick") end
+
         if F.Settings.AimEnabled then
             if now>=F.AimDue-0.000001 or (F.AimLastTick and now<F.AimLastTick) then
                 checked(F.Aim.Tick,"Aim.Render")
@@ -5203,8 +6641,11 @@ do
                 if not (pawn and pawn.bIsWeaponFiring) then F.AimLastClock=nil end
             end
         end
+        -- Evaluate the shared circle after this callback's aim rotation updates.
+        checked(F.Magic.Tick,"Magic.Update",now)
+        if F.Settings.WallEnabled then checked(F.Wall.Tick,"Wall.Tick",now,pawn,pc) end
         if _G.LexusConfig.IpadView and now>=F.IpadDue then
-            checked(g_masterahsanyt_ApplyiPadView,"Ipad")
+            checked(g_UXOfficial_ApplyiPadView,"Ipad")
             F.IpadDue=now+0.5
         end
         if F.Dirty and now>=F.SaveDue then checked(F.Save,"Settings.Save");F.SaveDue=now+0.5 end
@@ -5213,42 +6654,47 @@ do
         if not F.LastPC or not F.LastPawn then return 0.50 end
         local nextDelay=0.50
         local function due(deadline) nextDelay=math.min(nextDelay,math.max(0.001,(deadline or now)-now)) end
+        local o=_G.g_Botmater_ESPOptions
+        if o.Name or o.Line or o.Health or o.Distance or o.Skeleton or o.EnemyCounter then due(F.V1Due) end
         if F.Settings.AimEnabled then due(F.AimDue) end
         if F.Settings.Aim2Enabled then nextDelay=math.min(nextDelay,F.Aim2.NextInterval(now))
         elseif next(F.Aim2.Records) then due(F.Aim2RestoreDue) end
+        nextDelay=math.min(nextDelay,F.CircleHUD.NextInterval(now),F.Magic.NextInterval(now))
         if F.Settings.MortarEnabled then nextDelay=math.min(nextDelay,F.Mortar.NextInterval(now)) end
+        if F.Settings.WallEnabled then due(F.Wall.LastTick+0.30);due(F.Wall.LastCleanup+F.Wall.CleanupInterval) end
         if _G.LexusConfig.IpadView then due(F.IpadDue) end
         if F.Dirty then due(F.SaveDue) end
         return nextDelay
     end
     F.Wake=function()
         if F.Token.Stopped then return end
-        local welcome=_G.LunarWelcomeRuntime
-        if welcome and welcome.NeedsUpdate then F.WelcomeDue=0 end
-        F.AimDue=0
+        F.V1Due=0;F.AimDue=0
         if F.Aim2 then F.Aim2.Due=0 end
         if F.Mortar then F.Mortar.Due=0 end
-        local due=g_masterahsanyt_ESPRunnerToken.Due
-        if not due or due-g_masterahsanyt_ESPNow()>0.002 then g_masterahsanyt_ESPSchedule(0.001) end
+        if F.Magic then F.Magic.Due=0 end
+        if F.CircleHUD then F.CircleHUD.Request() end
+        F.Wall.LastTick=-999
+        local due=g_UXOfficial_ESPRunnerToken.Due
+        if not due or due-g_UXOfficial_ESPNow()>0.002 then g_UXOfficial_ESPSchedule(0.001) end
     end
 end
 
 
 -- Settings maintenance uses the working reference's native timer fallbacks.
-local g_masterahsanyt_FastRunnerToken = {}
-local previousSettingsRunner = _G.__MasterShotFastRunner
+local g_UXOfficial_FastRunnerToken = {}
+local previousSettingsRunner = _G.__UXOfficialShotFastRunner
 if type(previousSettingsRunner) == "table" and previousSettingsRunner.Timer and previousSettingsRunner.Owner then
     pcall(function() previousSettingsRunner.Owner:RemoveGameTimer(previousSettingsRunner.Timer) end)
 end
-_G.__MasterShotFastRunner = g_masterahsanyt_FastRunnerToken
-local function g_masterahsanyt_FastTick()
-    if _G.__MasterShotFastRunner ~= g_masterahsanyt_FastRunnerToken then return end
-    g_masterahsanyt_EnsureHackMenu()
-    local render=_G.__MasterShotESPRunner
-    if not render or not render.Due then pcall(g_masterahsanyt_ApplyiPadView) end
+_G.__UXOfficialShotFastRunner = g_UXOfficial_FastRunnerToken
+local function g_UXOfficial_FastTick()
+    if _G.__UXOfficialShotFastRunner ~= g_UXOfficial_FastRunnerToken then return end
+    g_UXOfficial_EnsureHackMenu()
+    local render=_G.__UXOfficialShotESPRunner
+    if not render or not render.Due then pcall(g_UXOfficial_ApplyiPadView) end
 end
 do
-    local token = g_masterahsanyt_FastRunnerToken
+    local token = g_UXOfficial_FastRunnerToken
     local function member(object, key)
         if object == nil then return nil end
         local ok, value = pcall(function() return object[key] end)
@@ -5266,16 +6712,16 @@ do
         return owner ~= nil and (owner == Game or valid(owner) or valid(member(owner, "Object")))
     end
     local function callback()
-        if _G.__MasterShotFastRunner ~= token then
+        if _G.__UXOfficialShotFastRunner ~= token then
             if token.Timer and token.Owner then pcall(function() token.Owner:RemoveGameTimer(token.Timer) end) end
             token.Timer = nil
             return
         end
-        g_masterahsanyt_FastTick()
-        g_masterahsanyt_StartSettingsMaintenance()
+        g_UXOfficial_FastTick()
+        g_UXOfficial_StartSettingsMaintenance()
     end
-    g_masterahsanyt_StartSettingsMaintenance = function(owner)
-        if _G.__MasterShotFastRunner ~= token then return false end
+    g_UXOfficial_StartSettingsMaintenance = function(owner)
+        if _G.__UXOfficialShotFastRunner ~= token then return false end
         if token.Pending then return true end
         if token.Timer and (token.Provider == "ticker" or timerOwnerReady(token.Owner)) then return true end
         if token.Timer and token.Owner then pcall(function() token.Owner:RemoveGameTimer(token.Timer) end) end
@@ -5298,7 +6744,7 @@ do
             if ok and timer then
                 token.Timer, token.Owner, token.Provider = timer, entry.Object, entry.Kind
                 token.LastError = nil
-                g_masterahsanyt_FastTick()
+                g_UXOfficial_FastTick()
                 return true
             end
         end
@@ -5332,66 +6778,19 @@ do
     end
 end
 
-g_masterahsanyt_EnsureHackMenu()
-if _G.LunarWelcomeRuntime then _G.LunarWelcomeRuntime.NeedsUpdate=true end
-g_masterahsanyt_FastTick()
-g_masterahsanyt_StartSettingsMaintenance()
-g_masterahsanyt_ShotESP.Running = true
-g_masterahsanyt_ESPTick()
 
--- ============================================================================
--- ORIGINAL GAME CLASS AND FEATURE REGISTRATION START
--- Supplied native keys and paths appear once; existing unique additions follow.
--- ============================================================================
-local class = require("class")
-local CCharacterBase = require("GameLua.GameCore.Framework.CharacterBase")
-local CBRPlayerCharacterBase = class(CCharacterBase, nil, BRPlayerCharacterBase)
-return require("combine_class").DeclareFeature(CBRPlayerCharacterBase, {
-  {
-    SkyTransition = "GameLua.Mod.BaseMod.Gameplay.Feature.SkyControl.PlayerCharacterSkyTransitionFeature"
-  },
-  {
-    CarryDeadBoxFeature = "GameLua.Mod.Library.GamePlay.Feature.CarryDeadBoxFeature"
-  },
-  {
-    SpecialSuitFeature = "GameLua.Mod.Library.GamePlay.Feature.SpecialSuitFeature"
-  },
-  {
-    TeleportPawnFeature = "GameLua.Mod.Library.GamePlay.Feature.TeleportPawnFeature"
-  },
-  {
-    LifterControl = "GameLua.Mod.BaseMod.Gameplay.Feature.Player.CharacterLifterControlFeature"
-  },
-  {
-    FinalKillEffect = "GameLua.Mod.BaseMod.Gameplay.Feature.Player.PlayerCharacterFinalKillEffectFeature"
-  },
-  {
-    CampFeature = "GameLua.Mod.BaseMod.GamePlay.Feature.Camp.PlayerCharacterCampFeature"
-  },
-  {
-    BuildAircraftVehicleFeature = "GameLua.Mod.BaseMod.GamePlay.Feature.PlayerCharacterBuildVehicleFeature"
-  },
-  {
-    UnifiedBuildVehicleFeature = "GameLua.Mod.BaseMod.GamePlay.Feature.UnifiedBuildVehicleFeature"
-  },
-  {
-    CommonBornlandTransformFeature = "GameLua.Mod.BaseMod.GamePlay.Feature.HeroPropFeature.CommonBornlandTransformFeature"
-  },
-  {
-    ParachuteFormation = "GameLua.Mod.BaseMod.GamePlay.Feature.ParachuteFormationFeature"
-  },
-  {
-    ParachuteSprint = "GameLua.Mod.BaseMod.GamePlay.Feature.Parachute.ParachuteSprintFeature"
-  },
-  {
-    GeneralShowSpotFeature = "GameLua.Mod.BRMod.Gameplay.Feature.PlayerCharacterGeneralShowSpotFeature"
-  },
-  {
-    FPPAnimMonitor = "GameLua.Mod.BaseMod.GamePlay.Feature.Player.FPPAnimMonitorFeature"
-  },
-  -- Existing additional game feature retained from the main script.
-  {
-    SpiderSenseFootprintFeature = "GameLua.Mod.Library.GamePlay.Feature.SpiderSenseFootprintFeature"
-  },
-}, "BRPlayerCharacterBase")
--- ORIGINAL GAME CLASS AND FEATURE REGISTRATION END
+g_UXOfficial_EnsureHackMenu()
+g_UXOfficial_FastTick()
+g_UXOfficial_StartSettingsMaintenance()
+g_UXOfficial_ShotESP.Running=true
+g_UXOfficial_ESPTick()
+end
+local ok,startError=pcall(startBaselineHacks)
+if not ok then
+    _G.LunarOptionalStartupError=tostring(startError)
+    if _G.LunarFeatures and _G.LunarFeatures.Error then _G.LunarFeatures.Error("Startup",startError) end
+end
+
+end)
+if not addonOK then _G.LunarOptionalStartupError = tostring(addonError) end
+return originalExport
