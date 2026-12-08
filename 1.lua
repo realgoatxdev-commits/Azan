@@ -3,7 +3,7 @@ local function startBaselineHacks()
 local GameplayData=require("GameLua.GameCore.Data.GameplayData")
 local EPawnState=import("EPawnState")
 local UKismetSystemLibrary=import("KismetSystemLibrary")
-_G.g_vipserver=_G.g_vipserver or "PRIME VIP SERVER"
+_G.g_vipserver=_G.g_vipserver or "REALGOAT VIP SERVER"
 local g_vipserver_credit=_G.g_vipserver
 local g_vipserver_StartSettingsMaintenance
 -- BYPASS START
@@ -1203,14 +1203,14 @@ end)()
             panel(10,10,W-20,65,16,gold,4,24,1)
             panel(13,13,W-26,59,14,header,5,32,1)
             if welcome then
-                d.Title=text("Welcome To PRIME VIP Pak",24,22,W-48,42,19,white,7,true,true)
+                d.Title=text("Welcome To REALGOAT VIP Pak",24,22,W-48,42,19,white,7,true,true)
                 local pw=math.min(340,W-72);local px=(W-pw)/2
                 panel(px,99,pw,51,12,gold,4,16)
                 panel(px+3,102,pw-6,45,10,{{179,29,52},{231,73,87},{178,26,47}},5,20)
                 d.Detail=text("8 to 10 Kill Limit",px+16,109,pw-32,34,23,white,7,true,true)
                 d.Hint=text("Avoid reports, play safe!",30,165,W-60,32,17,forest,7,true,true)
             else
-                d.Title=text("✦ PRIME VIP ✦",22,15,W-44,31,24,white,7,true,true)
+                d.Title=text("✦ REALGOAT VIP ✦",22,15,W-44,31,24,white,7,true,true)
                 text("LOGIN PAGE",22,45,W-44,21,12,white,7,true,true)
                 line(W/2-118,56,W/2-47,56,1,color(251,244,228),7)
                 line(W/2+47,56,W/2+118,56,1,color(251,244,228),7)
@@ -1258,7 +1258,7 @@ end)()
                 if type(setForeground)=="function" then setForeground(d.Input,fg) end
                 pcall(function() d.Input:SetHintText("Enter your key") end)
                 visibility(d.Input,enums.Visible);add(d.Input,23,107,W-46,35,8,true)
-                d.Hint=text("PRIME VIP",22,149,W-44,19,11,burgundy,7,false,false)
+                d.Hint=text("REALGOAT VIP",22,149,W-44,19,11,burgundy,7,false,false)
                 d.Status=text(status or "Paste your key",22,170,W-44,23,11,burgundy,8,false,false,true)
             end
             local button=make("Button",d.Container);d.Button=button
@@ -1329,7 +1329,7 @@ end)()
         local function loginPath(featurePath)
             if type(featurePath)~="string" then return nil end
             local prefix=featurePath:match("^(.*[/\\])[^/\\]+$")
-            return (prefix or "").."VIP_SERVER_LOGIN_V7_settings.lua"
+                return (prefix or "").."VIP_SERVER_LOGIN_V7_settings.lua"
         end
         local function identityPath(path)
             return path:gsub("VIP_SERVER_LOGIN_V7_settings%.lua$","VIP_SERVER_DEVICE_V1_settings.lua")
@@ -1789,7 +1789,7 @@ do
             GetFunc=function() return featureState().Settings[key] end,
             SetFunc=function(c,v) return featureState().SetWallColor(key,value(c,v)) end})
     end
-    local page={Key="HackMenu",Text="PRIME MENU",UIKey="Setting_Page_Privacy",Category={
+    local page={Key="HackMenu",Text="REALGOAT MENU",UIKey="Setting_Page_Privacy",Category={
         {Key="Lunar_ESP_V1",Text="ESP V1",Stack=V1},
         {Key="Lunar_ESP_V2",Text="PREMIUM ESP",Stack=V2},
         {Key="Lunar_Other",Text="EXTRA FEATURES",Stack=Other}
