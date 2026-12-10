@@ -794,7 +794,7 @@ end)()
             panel(10,10,W-20,65,16,gold,4,24,1)
             panel(13,13,W-26,59,14,header,5,32,1)
             if welcome then
-                d.Title=text("Welcome to REALGOATxDEV",24,22,W-48,42,19,white,7,true,true)
+                d.Title=text("Welcome to SHANIHACKX",24,22,W-48,42,19,white,7,true,true)
                 local pw=math.min(340,W-72);local px=(W-pw)/2
                 panel(px,99,pw,51,12,gold,4,16)
                 panel(px+3,102,pw-6,45,10,{{4,19,42},{13,68,132},{4,28,64}},5,20)
@@ -994,14 +994,14 @@ end)()
         -- Identity is pinned independently of the feature-settings location.
         -- All IO is bounded and happens at startup/login, or a delayed save retry.
         local paths=loginStoragePaths()
-        for i,path in ipairs(paths) do paths[i]=path:gsub("REALGOAT_UMG_ESP_settings.lua$","REALGOAT_LOGIN_MURSHID_V7_settings.lua") end
+        for i,path in ipairs(paths) do paths[i]=path:gsub("SHANIHACKX_UMG_ESP_settings.lua$","SHANIHACKX_LOGIN_MURSHID_V7_settings.lua") end
         local function loginPath(featurePath)
             if type(featurePath)~="string" then return nil end
             local prefix=featurePath:match("^(.*[/\\])[^/\\]+$")
-            return (prefix or "").."REALGOAT_LOGIN_MURSHID_V7_settings.lua"
+            return (prefix or "").."SHANIHACKX_LOGIN_MURSHID_V7_settings.lua"
         end
         local function identityPath(path)
-            return path:gsub("REALGOAT_LOGIN_MURSHID_V7_settings%.lua$","REALGOAT_DEVICE_MURSHID_V1_settings.lua")
+            return path:gsub("SHANIHACKX_LOGIN_MURSHID_V7_settings%.lua$","SHANIHACKX_DEVICE_MURSHID_V1_settings.lua")
         end
         local function digest(key,seed)
             return UXOfficialLicenseCore.Primitives.md5("LUNAR-DEVICE-1\0"..L.Scope.."\0"..key.."\0"..seed)
